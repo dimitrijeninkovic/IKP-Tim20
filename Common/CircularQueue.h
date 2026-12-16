@@ -35,3 +35,20 @@ bool CircularQueueInit(CircularQueue* queue);
 
 // Oslobadjanje memorije
 void CircularQueueDestroy(CircularQueue* queue);
+
+
+bool CircularQueueEnqueue(
+    CircularQueue* queue,
+    int32_t serviceId,
+    uint32_t requestId,
+    const void* data,
+    uint32_t dataSize
+);
+
+bool CircularQueueDequeue(
+    CircularQueue* queue,
+    QueueMessage* outMessage
+);
+
+void CircularQueueFreeMessage(QueueMessage* message);
+
