@@ -1,0 +1,124 @@
+
+#include "pch.h"
+#include "Protocol.h"
+#include <cstdlib>
+#include <cstring>
+
+static constexpr std::uint32_t HEADER_BODY_SIZE = 14;
+
+static void Write32(unsigned char* dest, std::uint32_t value)
+{
+    std::uint32_t networkValue = htonl(value);
+    std::memcpy(dest, &networkValue, sizeof(networkValue));
+}
+
+static std::uint32_t Read32(const unsigned char* source)
+{
+    std::uint32_t networkValue = 0;
+    std::memcpy(&networkValue, source, sizeof(networkValue));
+    return ntohl(networkValue);
+}
+
+bool ProtocolSend(SOCKET s, const ProtocolMessage& message)
+{
+    std::uint8_t type = static_cast<std::uint8_t>(message.type);
+
+    if (type < 1 || type > 9)
+        return false;
+
+    if (message.dataSize > MAX_PROTOCOL_DATA_SIZE)
+        return false;
+
+    if (message.dataSize > 0 && message.data == nullptr)
+        return false;
+
+    // 4 B duzina + 14 B zaglavlje poruke
+    unsigned char header[18]{};
+
+    Write32(header, HEADER_BODY_SIZE + message.dataSize);
+    header[4] = type;
+    Write32(header + 5,
+        static_cast<std::uint32_t>(message.serviceId));
+    Write32(header + 9, message.requestId);
+    Write32(header + 13, message.dataSize);
+    header[17] = message.status;
+
+    if (!TcpSendAll(s, header, sizeof(header)))
+        return false;
+
+    if (message.dataSize > 0)
+    {
+        if (!TcpSendAll(s, message.data,
+            static_cast<int>(message.dataSize)))
+            return false;
+    }
+
+    return true;
+}
+
+bool ProtocolRecv(SOCKET s, ProtocolMessage* message)
+{
+    if (message == nullptr)
+        return false;
+
+    unsigned char header[18]{};
+
+    if (!TcpRecvAll(s, header, sizeof(std::uint32_t)))
+        return false;
+
+    std::uint32_t bodySize = Read32(header);
+
+    if (bodySize < HEADER_BODY_SIZE ||
+        bodySize > HEADER_BODY_SIZE + MAX_PROTOCOL_DATA_SIZE)
+        return false;
+
+    if (!TcpRecvAll(s, header + 4, HEADER_BODY_SIZE))
+        return false;
+
+    std::uint32_t dataSize = Read32(header + 13);
+    std::uint8_t type = header[4];
+
+    if (type < 1 || type > 9)
+        return false;
+
+    if (dataSize > MAX_PROTOCOL_DATA_SIZE ||
+        bodySize != HEADER_BODY_SIZE + dataSize)
+        return false;
+
+    ProtocolMessage received{};
+    received.type = static_cast<MessageType>(type);
+    received.serviceId =
+        static_cast<std::int32_t>(Read32(header + 5));
+    received.requestId = Read32(header + 9);
+    received.dataSize = dataSize;
+    received.status = header[17];
+
+    if (dataSize > 0)
+    {
+        received.data = static_cast<unsigned char*>(
+            std::malloc(dataSize)
+            );
+
+        if (received.data == nullptr)
+            return false;
+
+        if (!TcpRecvAll(s, received.data,
+            static_cast<int>(dataSize)))
+        {
+            std::free(received.data);
+            return false;
+        }
+    }
+
+    *message = received;
+    return true;
+}
+
+void ProtocolFree(ProtocolMessage* message)
+{
+    if (message == nullptr)
+        return;
+
+    std::free(message->data);
+    *message = {};
+}
