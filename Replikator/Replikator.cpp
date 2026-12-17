@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 
 // Statusi iz konacnog dizajna (sekcija 7). Kada se dodaju u Protocol.h,
 // ove konstante treba ukloniti.
@@ -116,14 +117,19 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
     }
 
     EnterCriticalSection(&server->registryLock);
-    bool inserted = HashMapInsert(&server->registry, id, client->socket);
+    SOCKET existing = INVALID_SOCKET;
+    bool duplicate = HashMapFind(&server->registry, id, &existing);
+    bool inserted = !duplicate && HashMapInsert(&server->registry, id, client->socket);
     LeaveCriticalSection(&server->registryLock);
 
     if (!inserted)
     {
-        std::printf("[REG] Odbijena registracija ID %d (vec postoji).\n", id);
+        std::printf("[REG] Odbijena registracija ID %d (%s).\n", id,
+            duplicate ? "vec postoji" : "alokacija nije uspela");
+        // No dedicated out-of-memory status exists in the current protocol.
         return SendResult(client, MessageType::ERROR_RESPONSE,
-            id, message.requestId, REPL_STATUS_ALREADY_REGISTERED);
+            id, message.requestId, duplicate ? REPL_STATUS_ALREADY_REGISTERED
+                                            : REPL_STATUS_PROTOCOL_ERROR);
     }
 
     client->registeredId = id;
@@ -240,7 +246,7 @@ static void DestroyClient(ClientContext* client)
     CloseHandle(client->thread);
     closesocket(client->socket);
     DeleteCriticalSection(&client->sendLock);
-    std::free(client);
+    delete client;
 }
 
 // Uklanja iz liste veze cije su niti zavrsile rad.
@@ -302,8 +308,7 @@ static DWORD WINAPI TAccept(LPVOID param)
             continue;
         }
 
-        ClientContext* client = static_cast<ClientContext*>(
-            std::calloc(1, sizeof(ClientContext)));
+        ClientContext* client = new (std::nothrow) ClientContext{};
 
         if (client == nullptr)
         {
@@ -322,7 +327,7 @@ static DWORD WINAPI TAccept(LPVOID param)
         {
             DeleteCriticalSection(&client->sendLock);
             closesocket(s);
-            std::free(client);
+            delete client;
             continue;
         }
 

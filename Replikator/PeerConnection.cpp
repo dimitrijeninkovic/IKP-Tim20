@@ -194,6 +194,11 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
     ULONGLONG lastPong = lastPing;
 
     uint32_t pingId = 0;
+    // Bounded outstanding requests; expiry prevents stale/replayed replies
+    // from keeping a dead session alive. State is reset on reconnect.
+    struct PendingPing { uint32_t id; ULONGLONG sent; bool active; };
+    PendingPing pending[4]{};
+    unsigned nextPing = 0;
 
     while (IsRunning(peer))
     {
@@ -209,6 +214,8 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             if (!PeerSend(peer, ping))
                 break;
 
+            pending[nextPing] = { ping.requestId, now, true };
+            nextPing = (nextPing + 1) % 4;
             lastPing = now;
         }
 
@@ -242,7 +249,7 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
 
         bool valid = true;
 
-        if (message.type == MessageType::HEARTBEAT)
+        if (message.type == MessageType::HEARTBEAT && message.dataSize == 0)
         {
             if (message.status == 0)
             {
@@ -255,11 +262,17 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             }
             else if (message.status == 1)
             {
-                if (message.requestId == pingId)
+                ULONGLONG received = GetTickCount64();
+                for (auto& ping : pending)
                 {
-                    lastPong = GetTickCount64();
-                    std::printf(
-                        "[PEER] Heartbeat OK.\n");
+                    if (ping.active && ping.id == message.requestId &&
+                        received - ping.sent < PEER_TIMEOUT_MS)
+                    {
+                        ping.active = false;
+                        lastPong = received;
+                        std::printf("[PEER] Heartbeat OK.\n");
+                        break;
+                    }
                 }
             }
             else
