@@ -139,6 +139,7 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClInclude Include="CircularQueue.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="HashMap.h" />
     <ClInclude Include="pch.h" />
@@ -146,6 +147,7 @@
     <ClInclude Include="TcpSocket.h" />
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="CircularQueue.cpp" />
     <ClCompile Include="Common.cpp" />
     <ClCompile Include="HashMap.cpp" />
     <ClCompile Include="pch.cpp">
