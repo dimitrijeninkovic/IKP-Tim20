@@ -8,8 +8,14 @@
 // R1 (listen) slusa na peerPort, R2 (connect) se povezuje i ponovo
 // pokusava na svakih 5 s. Vezu odrzava HEARTBEAT na 5 s; 15 s bez
 // odgovora znaci prekid. Prijem obavlja nit TPeerRecv.
+struct ReplikatorServer;
+void OnPeerFrame(ReplikatorServer*, const ProtocolMessage&);
+void OnPeerState(ReplikatorServer*, uint64_t session);
+
 struct PeerConnection
 {
+    ReplikatorServer* server = nullptr;
+    uint64_t generation = 0;
     SOCKET peerSocket = INVALID_SOCKET;
     SOCKET listenSocket = INVALID_SOCKET;
 
@@ -36,7 +42,7 @@ bool PeerStart(
 // Vraca false ako veza trenutno ne postoji ili slanje ne uspe.
 bool PeerSend(
     PeerConnection* peer,
-    const ProtocolMessage& message
+    const ProtocolMessage& message, uint64_t expectedSession = 0
 );
 
 // Zaustavlja TPeerRecv, zatvara sokete i oslobadja resurse.

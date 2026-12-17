@@ -1,11 +1,22 @@
 #include "PendingTable.h"
 #include <new>
 
-Pending** PendingTable::Find(Direction direction, int32_t service, uint32_t request)
+uint32_t PendingTable::AllocateId(Direction direction, int32_t service, uint32_t request)
 {
-    unsigned hash = static_cast<unsigned>(service) * 2654435761u ^ request;
+    auto& last = lastId[static_cast<unsigned>(direction)][static_cast<unsigned>(service) % Capacity];
+    last = request > last ? request : last + 1;
+    while (!last || *Find(direction, service, last, true))
+        ++last;
+    return last;
+}
+
+Pending** PendingTable::Find(Direction direction, int32_t service, uint32_t request,
+                             bool byForwardedId)
+{
+    unsigned hash = static_cast<unsigned>(service);
     Pending** slot = &buckets[hash % Capacity];
-    while (*slot && ((*slot)->service != service || (*slot)->request != request ||
+    while (*slot && ((*slot)->service != service ||
+                     (byForwardedId ? (*slot)->forwarded : (*slot)->request) != request ||
                      (*slot)->direction != direction))
         slot = &(*slot)->next;
     return slot;

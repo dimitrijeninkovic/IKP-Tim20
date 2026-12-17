@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include "PendingTable.h"
 
 // Statusi iz konacnog dizajna (sekcija 7). Kada se dodaju u Protocol.h,
 // ove konstante treba ukloniti.
@@ -28,6 +29,8 @@ struct ReplikatorServer;
 // Stanje jedne lokalne klijentske veze.
 struct ClientContext
 {
+    volatile LONG refs = 1;
+    ClientContext* registryNext = nullptr;
     SOCKET socket = INVALID_SOCKET;
     HANDLE thread = nullptr;
     CRITICAL_SECTION sendLock{};       // CS_clientSend
@@ -42,6 +45,10 @@ struct ReplikatorServer
     SOCKET listener = INVALID_SOCKET;
     HANDLE acceptThread = nullptr;
 
+    PeerConnection* peer = nullptr;
+    uint64_t session = 0;
+    PendingTable pending{};
+    ClientContext* registered = nullptr;
     HashMap registry{};
     CRITICAL_SECTION registryLock{};   // CS_registry
 
@@ -93,9 +100,184 @@ static bool SendResult(
 
     EnterCriticalSection(&client->sendLock);
     bool success = ProtocolSend(client->socket, response);
+    if (!success) shutdown(client->socket, SD_BOTH);
     LeaveCriticalSection(&client->sendLock);
 
     return success;
+}
+
+static constexpr uint8_t TIMEOUT_STATUS = 6;
+static constexpr uint8_t CONNECTION_LOST = 7;
+static constexpr uint8_t SERVICE_NOT_FOUND = 8;
+static constexpr uint8_t SERVICE_DISCONNECTED = 9;
+static constexpr uint8_t INTERNAL_ERROR = 12;
+static constexpr uint64_t REQUEST_TIMEOUT_MS = 5000;
+
+static void ReleaseClient(ClientContext* client)
+{
+    if (InterlockedDecrement(&client->refs) == 0)
+    {
+        closesocket(client->socket);
+        DeleteCriticalSection(&client->sendLock);
+        delete client;
+    }
+}
+
+static ClientContext* Lookup(ReplikatorServer* server, int32_t id)
+{
+    SOCKET socket = INVALID_SOCKET;
+    if (!HashMapFind(&server->registry, id, &socket)) return nullptr;
+    for (auto c = server->registered; c; c = c->registryNext)
+        if (c->socket == socket) return c;
+    return nullptr;
+}
+
+// Pin the destination before releasing registryLock. An unregister may
+// otherwise finish and the OS may reuse its socket during the send.
+static Pending* PinBatch(Pending* head)
+{
+    for (auto p = head; p; p = p->next)
+        InterlockedIncrement(&p->client->refs);
+    return head;
+}
+
+static void Finish(ReplikatorServer* server, Pending* list, uint8_t status,
+                   bool clientGone = false, bool peerGone = false)
+{
+    while (list)
+    {
+        Pending* item = list;
+        list = item->next;
+        ProtocolMessage reply{};
+        reply.serviceId = item->service;
+        reply.requestId = item->request;
+        reply.type = status ? MessageType::ERROR_RESPONSE : MessageType::ACK;
+        reply.status = status;
+        if (item->direction == Direction::ToPeer)
+        {
+            if (!clientGone)
+                SendResult(item->client, reply.type, reply.serviceId, reply.requestId, status);
+        }
+        else if (!peerGone)
+            PeerSend(server->peer, reply, item->session);
+        ReleaseClient(item->client);
+        delete item;
+    }
+}
+
+void OnPeerState(ReplikatorServer* server, uint64_t session)
+{
+    EnterCriticalSection(&server->registryLock);
+    auto old = server->session;
+    server->session = session;
+    Pending* lost = old ? PinBatch(server->pending.Extract(nullptr, old, 0)) : nullptr;
+    LeaveCriticalSection(&server->registryLock);
+    Finish(server, lost, CONNECTION_LOST, false, true);
+}
+
+static void ExpireRequests(ReplikatorServer* server)
+{
+    EnterCriticalSection(&server->registryLock);
+    auto expired = PinBatch(server->pending.Extract(nullptr, 0, GetTickCount64()));
+    LeaveCriticalSection(&server->registryLock);
+    Finish(server, expired, TIMEOUT_STATUS);
+}
+
+// A client reply completes an inbound delivery. A peer reply completes
+// an outbound request. Only the winner of the removal may send a result.
+static void Complete(ReplikatorServer* server, ClientContext* sender,
+                     const ProtocolMessage& m)
+{
+    if (m.dataSize) return;
+    auto direction = sender ? Direction::ToClient : Direction::ToPeer;
+    EnterCriticalSection(&server->registryLock);
+    auto slot = server->pending.Find(direction, m.serviceId, m.requestId, true);
+    Pending* item = nullptr;
+    if (*slot && (!sender || (*slot)->client == sender))
+        item = PinBatch(PendingTable::Take(slot));
+    LeaveCriticalSection(&server->registryLock);
+    if (!item) return;
+
+    uint8_t status = m.status;
+    if (m.type == MessageType::ERROR_RESPONSE && !status)
+        status = REPL_STATUS_PROTOCOL_ERROR;
+    if (GetTickCount64() >= item->deadline) status = TIMEOUT_STATUS;
+    Finish(server, item, status);
+}
+
+static void Forward(ReplikatorServer* server, ClientContext* sender,
+                    const ProtocolMessage& m)
+{
+    const auto direction = sender ? Direction::ToPeer : Direction::ToClient;
+    EnterCriticalSection(&server->registryLock);
+    auto client = Lookup(server, m.serviceId);
+    auto session = server->session;
+    uint8_t error = 0;
+    ProtocolMessage outgoing = m;
+    if (sender && client != sender) error = REPL_STATUS_NOT_REGISTERED;
+    else if (!client) error = SERVICE_NOT_FOUND;
+    else if (!session) error = CONNECTION_LOST;
+    else if (*server->pending.Find(direction, m.serviceId, m.requestId))
+    {
+        // A duplicate cannot have a second independent result for the same key.
+        LeaveCriticalSection(&server->registryLock);
+        return;
+    }
+    else
+    {
+        outgoing.requestId = server->pending.AllocateId(direction, m.serviceId, m.requestId);
+        if (!server->pending.Insert({direction, m.serviceId, m.requestId,
+                outgoing.requestId, client, session, GetTickCount64() + REQUEST_TIMEOUT_MS}))
+            error = INTERNAL_ERROR;
+        else InterlockedIncrement(&client->refs);
+    }
+    LeaveCriticalSection(&server->registryLock);
+
+    if (error)
+    {
+        if (sender)
+            SendResult(sender, MessageType::ERROR_RESPONSE, m.serviceId, m.requestId, error);
+        else
+        {
+            ProtocolMessage reply{};
+            reply.type = MessageType::ERROR_RESPONSE;
+            reply.serviceId = m.serviceId;
+            reply.requestId = m.requestId;
+            reply.status = error;
+            PeerSend(server->peer, reply, session);
+        }
+        return;
+    }
+
+    if (sender)
+    {
+        if (!PeerSend(server->peer, outgoing, session))
+        {
+            // Disconnect may have already completed this request.
+            EnterCriticalSection(&server->registryLock);
+            auto slot = server->pending.Find(direction, m.serviceId, m.requestId);
+            auto failed = *slot && (*slot)->session == session
+                ? PinBatch(PendingTable::Take(slot)) : nullptr;
+            LeaveCriticalSection(&server->registryLock);
+            Finish(server, failed, CONNECTION_LOST);
+        }
+    }
+    else
+    {
+        outgoing.type = MessageType::DELIVER;
+        EnterCriticalSection(&client->sendLock);
+        if (!ProtocolSend(client->socket, outgoing))
+            shutdown(client->socket, SD_BOTH);
+        LeaveCriticalSection(&client->sendLock);
+    }
+    ReleaseClient(client);
+}
+
+void OnPeerFrame(ReplikatorServer* server, const ProtocolMessage& m)
+{
+    if (m.type == MessageType::DATA_SYNC || m.type == MessageType::DATA_ASYNC)
+        Forward(server, nullptr, m);
+    else Complete(server, nullptr, m);
 }
 
 // Obrada REGISTER poruke. Jedna registracija po vezi i po serviceId.
@@ -120,6 +302,11 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
     SOCKET existing = INVALID_SOCKET;
     bool duplicate = HashMapFind(&server->registry, id, &existing);
     bool inserted = !duplicate && HashMapInsert(&server->registry, id, client->socket);
+    if (inserted)
+    {
+        client->registryNext = server->registered;
+        server->registered = client;
+    }
     LeaveCriticalSection(&server->registryLock);
 
     if (!inserted)
@@ -129,7 +316,7 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
         // No dedicated out-of-memory status exists in the current protocol.
         return SendResult(client, MessageType::ERROR_RESPONSE,
             id, message.requestId, duplicate ? REPL_STATUS_ALREADY_REGISTERED
-                                            : REPL_STATUS_PROTOCOL_ERROR);
+                                            : INTERNAL_ERROR);
     }
 
     client->registeredId = id;
@@ -156,7 +343,12 @@ static void RemoveRegistration(ClientContext* client)
         HashMapRemove(&server->registry, client->registeredId);
     }
 
+    auto link = &server->registered;
+    while (*link && *link != client) link = &(*link)->registryNext;
+    if (*link) *link = client->registryNext;
+    auto lost = PinBatch(server->pending.Extract(client, 0, 0));
     LeaveCriticalSection(&server->registryLock);
+    Finish(server, lost, SERVICE_DISCONNECTED, true);
 
     std::printf("[REG] Odjavljen servis ID %d.\n", client->registeredId);
     client->registeredId = 0;
@@ -217,8 +409,15 @@ static DWORD WINAPI TClientHandler(LPVOID param)
             ok = HandleUnregister(client, message);
             break;
 
+        case MessageType::DATA_ASYNC:
+        case MessageType::DATA_SYNC:
+            Forward(server, client, message);
+            break;
+        case MessageType::ACK:
+        case MessageType::ERROR_RESPONSE:
+            Complete(server, client, message);
+            break;
         default:
-            // DATA_SYNC / DATA_ASYNC / ACK dolaze u sledecoj fazi.
             std::printf("[CLIENT] Nepodrzana poruka: %u\n",
                 static_cast<unsigned>(message.type));
             ok = SendResult(client, MessageType::ERROR_RESPONSE,
@@ -244,9 +443,7 @@ static void DestroyClient(ClientContext* client)
 {
     WaitForSingleObject(client->thread, INFINITE);
     CloseHandle(client->thread);
-    closesocket(client->socket);
-    DeleteCriticalSection(&client->sendLock);
-    delete client;
+    ReleaseClient(client);
 }
 
 // Uklanja iz liste veze cije su niti zavrsile rad.
@@ -497,6 +694,8 @@ int main(int argc, char* argv[])
     }
 
     PeerConnection peer{};
+    peer.server = &server;
+    server.peer = &peer;
 
     const char* peerAddress =
         connector ? argv[3] : "127.0.0.1";
@@ -538,7 +737,10 @@ int main(int argc, char* argv[])
     std::printf("Pritisni Q za gasenje.\n");
 
     while (!QuitRequested())
-        Sleep(100);
+    {
+        ExpireRequests(&server);
+        Sleep(50);
+    }
 
     std::printf("Gasenje replikatora...\n");
 
