@@ -159,6 +159,12 @@ static void RemoveRegistration(ClientContext* client)
 // Obrada UNREGISTER poruke.
 static bool HandleUnregister(ClientContext* client, const ProtocolMessage& message)
 {
+    if (message.dataSize != 0)
+    {
+        return SendResult(client, MessageType::ERROR_RESPONSE,
+            message.serviceId, message.requestId, REPL_STATUS_INVALID_ARGUMENT);
+    }
+
     if (client->registeredId == 0 ||
         client->registeredId != message.serviceId)
     {
@@ -284,6 +290,18 @@ static DWORD WINAPI TAccept(LPVOID param)
         if (s == INVALID_SOCKET)
             continue;
 
+        // Idle connections are polled above; a partial frame or blocked send
+        // must not keep a handler (and server shutdown) waiting indefinitely.
+        DWORD ioTimeout = 2000;
+        if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
+                reinterpret_cast<const char*>(&ioTimeout), sizeof(ioTimeout)) != 0 ||
+            setsockopt(s, SOL_SOCKET, SO_SNDTIMEO,
+                reinterpret_cast<const char*>(&ioTimeout), sizeof(ioTimeout)) != 0)
+        {
+            closesocket(s);
+            continue;
+        }
+
         ClientContext* client = static_cast<ClientContext*>(
             std::calloc(1, sizeof(ClientContext)));
 
@@ -400,10 +418,11 @@ int main(int argc, char* argv[])
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-    if (argc < 3 || argc > 4)
+    if (argc < 2 || argc > 4)
     {
         std::printf(
             "Pokretanje:\n"
+            "Replikator.exe <port> (samo lokalna registracija)\n"
             "Replikator.exe 5001 listen\n"
             "Replikator.exe 5002 connect 127.0.0.1\n"
         );
@@ -411,8 +430,13 @@ int main(int argc, char* argv[])
     }
 
     bool connector = false;
+    bool peerEnabled = argc > 2;
 
-    if (std::strcmp(argv[2], "listen") == 0 && argc == 3)
+    if (!peerEnabled)
+    {
+        connector = false;
+    }
+    else if (std::strcmp(argv[2], "listen") == 0 && argc == 3)
     {
         connector = false;
     }
@@ -472,7 +496,7 @@ int main(int argc, char* argv[])
     const char* peerAddress =
         connector ? argv[3] : "127.0.0.1";
 
-    if (!PeerStart(&peer, connector, peerAddress, 6001))
+    if (peerEnabled && !PeerStart(&peer, connector, peerAddress, 6001))
     {
         std::printf("Pokretanje peer veze nije uspelo.\n");
 
@@ -494,7 +518,7 @@ int main(int argc, char* argv[])
     {
         std::printf("Pokretanje TAccept niti nije uspelo.\n");
 
-        PeerStop(&peer);
+        if (peerEnabled) PeerStop(&peer);
         closesocket(server.listener);
         DeleteCriticalSection(&server.clientsLock);
         DeleteCriticalSection(&server.registryLock);
@@ -514,7 +538,7 @@ int main(int argc, char* argv[])
     std::printf("Gasenje replikatora...\n");
 
     StopServer(&server);
-    PeerStop(&peer);
+    if (peerEnabled) PeerStop(&peer);
 
     DeleteCriticalSection(&server.clientsLock);
     DeleteCriticalSection(&server.registryLock);
