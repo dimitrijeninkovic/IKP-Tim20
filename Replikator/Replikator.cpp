@@ -5,10 +5,12 @@
 
 #include "../Common/Protocol.h"
 #include "../Common/HashMap.h"
+#include "PeerConnection.h"
 #include <Windows.h>
 #include <conio.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 // Statusi iz konacnog dizajna (sekcija 7). Kada se dodaju u Protocol.h,
 // ove konstante treba ukloniti.
@@ -398,9 +400,29 @@ int main(int argc, char* argv[])
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-    if (argc != 2)
+    if (argc < 3 || argc > 4)
     {
-        std::printf("Pokretanje: Replikator.exe <lokalni port>\n");
+        std::printf(
+            "Pokretanje:\n"
+            "Replikator.exe 5001 listen\n"
+            "Replikator.exe 5002 connect 127.0.0.1\n"
+        );
+        return 1;
+    }
+
+    bool connector = false;
+
+    if (std::strcmp(argv[2], "listen") == 0 && argc == 3)
+    {
+        connector = false;
+    }
+    else if (std::strcmp(argv[2], "connect") == 0 && argc == 4)
+    {
+        connector = true;
+    }
+    else
+    {
+        std::printf("Neispravni argumenti.\n");
         return 1;
     }
 
@@ -445,6 +467,24 @@ int main(int argc, char* argv[])
         return 1;
     }
 
+    PeerConnection peer{};
+
+    const char* peerAddress =
+        connector ? argv[3] : "127.0.0.1";
+
+    if (!PeerStart(&peer, connector, peerAddress, 6001))
+    {
+        std::printf("Pokretanje peer veze nije uspelo.\n");
+
+        closesocket(server.listener);
+        DeleteCriticalSection(&server.clientsLock);
+        DeleteCriticalSection(&server.registryLock);
+        HashMapDestroy(&server.registry);
+        TcpCleanup();
+
+        return 1;
+    }
+
     InterlockedExchange(&server.running, 1);
 
     server.acceptThread = CreateThread(
@@ -454,6 +494,7 @@ int main(int argc, char* argv[])
     {
         std::printf("Pokretanje TAccept niti nije uspelo.\n");
 
+        PeerStop(&peer);
         closesocket(server.listener);
         DeleteCriticalSection(&server.clientsLock);
         DeleteCriticalSection(&server.registryLock);
@@ -473,6 +514,7 @@ int main(int argc, char* argv[])
     std::printf("Gasenje replikatora...\n");
 
     StopServer(&server);
+    PeerStop(&peer);
 
     DeleteCriticalSection(&server.clientsLock);
     DeleteCriticalSection(&server.registryLock);
