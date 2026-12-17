@@ -7,4 +7,5 @@
   <Project Path="Common/Common.vcxproj" Id="3e604f3c-95c0-4b06-8a46-8f39229ff7c9" />
   <Project Path="Proces/Proces.vcxproj" Id="61f66dc5-aeca-4bde-88a5-9e80c516cb18" />
   <Project Path="Replikator/Replikator.vcxproj" Id="1fbda977-6651-4ca6-ac5f-f8a69f3dd5bd" />
+  <Project Path="TcpProtocolTests/TcpProtocolTests.vcxproj" Id="89dbe882-2e63-460c-aa00-86545b1f5533" />
 </Solution>
