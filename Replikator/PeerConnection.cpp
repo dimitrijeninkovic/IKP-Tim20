@@ -167,16 +167,20 @@ static bool PeerHandshake(SOCKET s, bool connector)
 // Zastita slanja cele poruke preko deljenog soketa
 bool PeerSend(
     PeerConnection* peer,
-    const ProtocolMessage& message)
+    const ProtocolMessage& message, uint64_t expectedSession)
 {
     if (peer == nullptr)
         return false;
 
     EnterCriticalSection(&peer->sendLock);
 
-    bool success =
-        peer->peerSocket != INVALID_SOCKET &&
-        ProtocolSend(peer->peerSocket, message);
+    bool success = peer->peerSocket != INVALID_SOCKET &&
+        (!expectedSession || expectedSession == peer->generation);
+    if (success && !ProtocolSend(peer->peerSocket, message))
+    {
+        shutdown(peer->peerSocket, SD_BOTH);
+        success = false;
+    }
 
     LeaveCriticalSection(&peer->sendLock);
     return success;
@@ -186,8 +190,10 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
 {
     EnterCriticalSection(&peer->sendLock);
     peer->peerSocket = s;
+    ++peer->generation;
     LeaveCriticalSection(&peer->sendLock);
 
+    OnPeerState(peer->server, peer->generation);
     std::printf("[PEER] Veza uspostavljena.\n");
 
     ULONGLONG lastPing = GetTickCount64();
@@ -280,14 +286,14 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
                 valid = false;
             }
         }
-        else
+        else if (message.type == MessageType::DATA_SYNC ||
+                 message.type == MessageType::DATA_ASYNC ||
+                 message.type == MessageType::ACK ||
+                 message.type == MessageType::ERROR_RESPONSE)
         {
-            // DATA i ACK obrada dolaze u sledecoj fazi.
-            std::printf(
-                "[PEER] Nepodrzana poruka: %u\n",
-                static_cast<unsigned>(message.type));
-            valid = false;
+            OnPeerFrame(peer->server, message);
         }
+        else valid = false;
 
         ProtocolFree(&message);
 
@@ -303,6 +309,7 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
 
     LeaveCriticalSection(&peer->sendLock);
 
+    OnPeerState(peer->server, 0);
     std::printf("[PEER] Veza prekinuta.\n");
 }
 
