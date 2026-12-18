@@ -16,7 +16,9 @@ enum class MessageType : std::uint8_t
     ERROR_RESPONSE = 6,
     HELLO = 7,
     HEARTBEAT = 8,
-    UNREGISTER = 9
+    UNREGISTER = 9,
+    PEER_DOWN = 11,
+    PEER_UP = 12
 };
 
 struct ProtocolMessage
