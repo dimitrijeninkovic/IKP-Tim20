@@ -127,7 +127,11 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="PeerConnection.cpp" />
     <ClCompile Include="Replikator.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="PeerConnection.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Common\Common.vcxproj">
