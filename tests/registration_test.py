@@ -19,6 +19,14 @@ def request(s, kind, service, seq=1, data=b''):
         reply += chunk
     length, typ, sid, rid, size, status = struct.unpack('!IBiIIB', reply)
     assert (length, sid, rid, size) == (14, service, seq, 0)
+    if kind == 1 and typ == 5:
+        # Standalone server has no peer.
+        notice = b''
+        while len(notice) < 18:
+            chunk = s.recv(18 - len(notice))
+            assert chunk
+            notice += chunk
+        assert struct.unpack('!IBiIIB', notice) == (14, 11, service, 0, 0, 7)
     return typ, status
 
 def main():

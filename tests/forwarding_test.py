@@ -8,6 +8,7 @@ import time
 from peer_test import Server
 
 REGISTER, SYNC, ASYNC, DELIVER, ACK, ERROR, _, _, UNREGISTER = range(1, 10)
+DOWN, UP = 11, 12
 HEADER = struct.Struct('!IBiIIB')
 
 
@@ -44,6 +45,7 @@ def main():
             if service:
                 send(sock, REGISTER, 1, service=service)
                 expect(sock, ACK, 1, service=service)
+                expect(sock, UP, 0, service=service)
             return sock
 
         left = start('listen')
@@ -106,12 +108,17 @@ def main():
         right.stop()
         left.wait('Veza prekinuta')
         # Graceful stop can notify about the receiver before closing the peer.
-        result = HEADER.unpack(read_exact(c, HEADER.size))
+        expect(a, DOWN, 0, status=7)
+        pair = [HEADER.unpack(read_exact(c, HEADER.size)) for _ in range(2)]
+        pair.remove((14, DOWN, 8, 0, 0, 7))
+        result = pair[0]
         assert result[:-1] == (14, ERROR, 8, 36, 0) and result[-1] in (7, 9), result
         send(a, SYNC, 37, b'offline')
         expect(a, ERROR, 37, status=7)
         right = start('connect')
         left.wait('Veza uspostavljena', count=2)
+        expect(a, UP, 0)
+        expect(c, UP, 0, service=8)
         b = client(right)
         send(b, ASYNC, 38, b'back')
         expect(a, DELIVER, 38, b'back')
