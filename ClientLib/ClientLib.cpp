@@ -2,17 +2,314 @@
 #include "ClientLib.h"
 #include "../Common/Protocol.h"
 
-#include <cstdint>
+#include <Windows.h>
 
-// Stanje jedne klijentske konekcije.
+static constexpr DWORD REQUEST_TIMEOUT = 5000;
+
+// Stanje klijentske konekcije.
 static SOCKET g_socket = INVALID_SOCKET;
-static bool g_wsaStarted = false;
+static HANDLE g_recvThread = nullptr;
+static bool g_connected = false;
 static int g_serviceId = 0;
 static std::uint32_t g_nextRequestId = 1;
 
-// Povezivanje sa replikatorom.
+static ReceiveCallback g_callback = nullptr;
+
+static SRWLOCK g_stateLock = SRWLOCK_INIT;
+static SRWLOCK g_sendLock = SRWLOCK_INIT;
+static SRWLOCK g_lifecycleLock = SRWLOCK_INIT;
+
+// Pomocna klasa za automatsko oslobadjanje brave.
+class LockGuard
+{
+private:
+    SRWLOCK* lock;
+    bool shared;
+
+public:
+    LockGuard(SRWLOCK* value, bool useShared = false)
+        : lock(value), shared(useShared)
+    {
+        if (shared)
+            AcquireSRWLockShared(lock);
+        else
+            AcquireSRWLockExclusive(lock);
+    }
+
+    ~LockGuard()
+    {
+        if (shared)
+            ReleaseSRWLockShared(lock);
+        else
+            ReleaseSRWLockExclusive(lock);
+    }
+
+    LockGuard(const LockGuard&) = delete;
+    LockGuard& operator=(const LockGuard&) = delete;
+};
+
+// Rucno implementirana lista zahteva koji cekaju odgovor.
+struct PendingRequest
+{
+    int serviceId;
+    std::uint32_t requestId;
+    HANDLE event;
+    ULONGLONG deadline;
+    int status;
+    bool completed;
+    PendingRequest* next;
+};
+
+static PendingRequest* g_pending = nullptr;
+
+// Oznacava prekid veze i budi sve zahteve koji cekaju.
+static void FailConnection()
+{
+    {
+        LockGuard guard(&g_stateLock);
+
+        g_connected = false;
+
+        for (PendingRequest* p = g_pending; p; p = p->next)
+        {
+            if (!p->completed)
+            {
+                p->status = CLIENT_CONNECTION_LOST;
+                p->completed = true;
+                SetEvent(p->event);
+            }
+        }
+    }
+
+    shutdown(g_socket, SD_BOTH);
+}
+
+// Spasava TCP poruke od preplitanja pri slanju.
+static bool SendFrame(const ProtocolMessage& message)
+{
+    LockGuard sendGuard(&g_sendLock);
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        if (!g_connected)
+            return false;
+    }
+
+    if (!ProtocolSend(g_socket, message))
+    {
+        FailConnection();
+        return false;
+    }
+
+    return true;
+}
+
+// Pronadji zahtev kome pripada ACK ili ERROR.
+static void CompleteRequest(const ProtocolMessage& message)
+{
+    LockGuard guard(&g_stateLock);
+
+    for (PendingRequest* p = g_pending; p; p = p->next)
+    {
+        if (p->serviceId == message.serviceId &&
+            p->requestId == message.requestId &&
+            !p->completed)
+        {
+            int status = message.status;
+
+            if (message.dataSize != 0 ||
+                (message.type == MessageType::ACK && status != CLIENT_OK) ||
+                (message.type == MessageType::ERROR_RESPONSE &&
+                    (status < 2 || status > 12)))
+            {
+                status = CLIENT_PROTOCOL_ERROR;
+            }
+
+            if (GetTickCount64() >= p->deadline)
+                status = CLIENT_TIMEOUT;
+
+            p->status = status;
+            p->completed = true;
+
+            SetEvent(p->event);
+            return;
+        }
+    }
+}
+
+// Jedina nit koja cita podatke sa klijentskog soketa.
+static DWORD WINAPI TClientRecv(LPVOID)
+{
+    while (true)
+    {
+        ProtocolMessage message{};
+
+        if (!ProtocolRecv(g_socket, &message))
+            break;
+
+        bool valid = true;
+
+        if (message.type == MessageType::DELIVER)
+        {
+            ReceiveCallback callback;
+            int registeredId;
+
+            {
+                LockGuard guard(&g_stateLock);
+
+                callback = g_callback;
+                registeredId = g_serviceId;
+            }
+
+            int status = CLIENT_OK;
+
+            if (message.serviceId != registeredId ||
+                registeredId == 0)
+            {
+                status = CLIENT_NOT_REGISTERED;
+            }
+            else if (message.status != 0 ||
+                message.requestId == 0)
+            {
+                status = CLIENT_PROTOCOL_ERROR;
+            }
+            else if (callback == nullptr)
+            {
+                status = CLIENT_INTERNAL_ERROR;
+            }
+            else
+            {
+                try
+                {
+                    callback(message.data,
+                        static_cast<int>(message.dataSize));
+                }
+                catch (...)
+                {
+                    status = CLIENT_INTERNAL_ERROR;
+                }
+            }
+
+            // Potvrda se salje tek posle izvrsavanja callback-a.
+            ProtocolMessage reply{};
+
+            reply.type = status == CLIENT_OK
+                ? MessageType::ACK
+                : MessageType::ERROR_RESPONSE;
+
+            reply.serviceId = message.serviceId;
+            reply.requestId = message.requestId;
+            reply.status = static_cast<std::uint8_t>(status);
+
+            valid = SendFrame(reply);
+        }
+        else if (message.type == MessageType::ACK ||
+            message.type == MessageType::ERROR_RESPONSE)
+        {
+            CompleteRequest(message);
+        }
+        else
+        {
+            valid = false;
+        }
+
+        ProtocolFree(&message);
+
+        if (!valid)
+            break;
+    }
+
+    FailConnection();
+
+    return 0;
+}
+
+// Salje zahtev i ceka odgovarajucu potvrdu.
+static int SendAndWait(ProtocolMessage& message)
+{
+    PendingRequest pending{};
+
+    pending.event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+
+    if (pending.event == nullptr)
+        return CLIENT_INTERNAL_ERROR;
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        if (!g_connected)
+        {
+            CloseHandle(pending.event);
+            return CLIENT_CONNECTION_LOST;
+        }
+
+        // Ne dozvoljavamo ponovno koriscenje ID-ja unutar veze.
+        if (g_nextRequestId == 0)
+        {
+            CloseHandle(pending.event);
+            return CLIENT_INTERNAL_ERROR;
+        }
+
+        message.requestId = g_nextRequestId++;
+
+        pending.serviceId = message.serviceId;
+        pending.requestId = message.requestId;
+        pending.deadline = GetTickCount64() + REQUEST_TIMEOUT;
+        pending.status = CLIENT_TIMEOUT;
+        pending.completed = false;
+
+        pending.next = g_pending;
+        g_pending = &pending;
+    }
+
+    DWORD waitResult = WAIT_TIMEOUT;
+
+    if (SendFrame(message))
+    {
+        ULONGLONG now = GetTickCount64();
+
+        DWORD remaining = now < pending.deadline
+            ? static_cast<DWORD>(pending.deadline - now)
+            : 0;
+
+        waitResult = WaitForSingleObject(pending.event, remaining);
+    }
+
+    int result;
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        if (pending.completed)
+            result = pending.status;
+        else if (waitResult == WAIT_FAILED)
+            result = CLIENT_INTERNAL_ERROR;
+        else if (!g_connected)
+            result = CLIENT_CONNECTION_LOST;
+        else
+            result = CLIENT_TIMEOUT;
+
+        // Uklanjanje zavrsenog zahteva iz liste.
+        PendingRequest** current = &g_pending;
+
+        while (*current && *current != &pending)
+            current = &(*current)->next;
+
+        if (*current == &pending)
+            *current = pending.next;
+    }
+
+    CloseHandle(pending.event);
+
+    return result;
+}
+
+// Uspostavlja TCP vezu i pokrece prijemnu nit.
 bool ClientLibConnect(const char* ip, std::uint16_t port)
 {
+    LockGuard lifecycle(&g_lifecycleLock);
+
     if (ip == nullptr || port == 0 ||
         g_socket != INVALID_SOCKET)
         return false;
@@ -20,104 +317,177 @@ bool ClientLibConnect(const char* ip, std::uint16_t port)
     if (!TcpInit())
         return false;
 
-    g_wsaStarted = true;
-
     g_socket = TcpConnect(ip, port);
 
     if (g_socket == INVALID_SOCKET)
     {
         TcpCleanup();
-        g_wsaStarted = false;
         return false;
     }
 
-    // Ogranicavamo blokiranje pri slanju i prijemu.
-    DWORD timeout = 5000;
+    DWORD timeout = REQUEST_TIMEOUT;
 
-    bool configured =
-        setsockopt(g_socket, SOL_SOCKET, SO_RCVTIMEO,
-            reinterpret_cast<const char*>(&timeout),
-            sizeof(timeout)) == 0 &&
-        setsockopt(g_socket, SOL_SOCKET, SO_SNDTIMEO,
-            reinterpret_cast<const char*>(&timeout),
-            sizeof(timeout)) == 0;
-
-    if (!configured)
+    // Prijem ostaje blokirajuci i tokom mirovanja veze.
+    if (setsockopt(g_socket, SOL_SOCKET, SO_SNDTIMEO,
+        reinterpret_cast<const char*>(&timeout),
+        sizeof(timeout)) != 0)
     {
-        ClientLibDisconnect();
+        closesocket(g_socket);
+        g_socket = INVALID_SOCKET;
+        TcpCleanup();
+        return false;
+    }
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        g_connected = true;
+        g_serviceId = 0;
+        g_nextRequestId = 1;
+    }
+
+    g_recvThread = CreateThread(
+        nullptr, 0, TClientRecv, nullptr, 0, nullptr);
+
+    if (g_recvThread == nullptr)
+    {
+        FailConnection();
+        closesocket(g_socket);
+        g_socket = INVALID_SOCKET;
+        TcpCleanup();
+
         return false;
     }
 
     return true;
 }
 
-// Registracija procesa kod lokalnog replikatora.
-bool RegisterService(int serviceId)
+// Postavlja funkciju koju pozivamo pri prijemu podataka.
+void SetReceiveCallback(ReceiveCallback callback)
 {
-    if (serviceId <= 0 ||
-        g_socket == INVALID_SOCKET ||
-        g_serviceId != 0)
-        return false;
+    LockGuard guard(&g_stateLock);
 
-    ProtocolMessage request{};
-    request.type = MessageType::REGISTER;
-    request.serviceId = serviceId;
-    request.requestId = g_nextRequestId++;
-
-    if (!ProtocolSend(g_socket, request))
-        return false;
-
-    ProtocolMessage response{};
-
-    if (!ProtocolRecv(g_socket, &response))
-        return false;
-
-    bool success =
-        response.type == MessageType::ACK &&
-        response.status == 0 &&
-        response.serviceId == serviceId &&
-        response.requestId == request.requestId &&
-        response.dataSize == 0;
-
-    ProtocolFree(&response);
-
-    if (success)
-        g_serviceId = serviceId;
-
-    return success;
+    g_callback = callback;
 }
 
-// Odjava i zatvaranje konekcije.
-void ClientLibDisconnect()
+// Registruje servis i ceka odgovor replikatora.
+bool RegisterService(int serviceId)
 {
-    if (g_socket != INVALID_SOCKET)
+    LockGuard lifecycle(&g_lifecycleLock);
+
     {
-        if (g_serviceId != 0)
+        LockGuard guard(&g_stateLock);
+
+        if (serviceId <= 0 || !g_connected ||
+            g_serviceId != 0)
+            return false;
+
+        g_serviceId = serviceId;
+    }
+
+    ProtocolMessage request{};
+
+    request.type = MessageType::REGISTER;
+    request.serviceId = serviceId;
+
+    int result = SendAndWait(request);
+
+    if (result != CLIENT_OK)
+    {
         {
-            ProtocolMessage request{};
-            request.type = MessageType::UNREGISTER;
-            request.serviceId = g_serviceId;
-            request.requestId = g_nextRequestId++;
-
-            if (ProtocolSend(g_socket, request))
-            {
-                ProtocolMessage response{};
-
-                if (ProtocolRecv(g_socket, &response))
-                    ProtocolFree(&response);
-            }
+            LockGuard guard(&g_stateLock);
+            g_serviceId = 0;
         }
 
-        shutdown(g_socket, SD_BOTH);
-        closesocket(g_socket);
-        g_socket = INVALID_SOCKET;
+        if (result == CLIENT_TIMEOUT ||
+            result == CLIENT_PROTOCOL_ERROR ||
+            result == CLIENT_INTERNAL_ERROR)
+            FailConnection();
+
+        return false;
     }
 
-    g_serviceId = 0;
+    return true;
+}
 
-    if (g_wsaStarted)
+// Sinhrono slanje podataka udaljenom procesu.
+int SendData(int serviceId, void* data, int dataSize, int mode)
+{
+    LockGuard lifecycle(&g_lifecycleLock, true);
+
+    if (serviceId <= 0 || dataSize < 0 ||
+        (dataSize > 0 && data == nullptr))
+        return CLIENT_INVALID_ARGUMENT;
+
+    if (static_cast<std::uint32_t>(dataSize) >
+        MAX_PROTOCOL_DATA_SIZE)
+        return CLIENT_MESSAGE_TOO_LARGE;
+
+    if (mode != MODE_SYNC)
+        return CLIENT_INVALID_ARGUMENT;
+
     {
-        TcpCleanup();
-        g_wsaStarted = false;
+        LockGuard guard(&g_stateLock);
+
+        if (!g_connected)
+            return CLIENT_CONNECTION_LOST;
+
+        if (g_serviceId != serviceId)
+            return CLIENT_NOT_REGISTERED;
     }
+
+    ProtocolMessage request{};
+
+    request.type = MessageType::DATA_SYNC;
+    request.serviceId = serviceId;
+    request.dataSize = static_cast<std::uint32_t>(dataSize);
+    request.data = static_cast<unsigned char*>(data);
+
+    return SendAndWait(request);
+}
+
+// Odjava i uredno gasenje prijemne niti.
+void ClientLibDisconnect()
+{
+    LockGuard lifecycle(&g_lifecycleLock);
+
+    if (g_socket == INVALID_SOCKET)
+        return;
+
+    int serviceId;
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        serviceId = g_connected ? g_serviceId : 0;
+    }
+
+    if (serviceId != 0)
+    {
+        ProtocolMessage request{};
+
+        request.type = MessageType::UNREGISTER;
+        request.serviceId = serviceId;
+
+        SendAndWait(request);
+    }
+
+    FailConnection();
+
+    if (g_recvThread != nullptr)
+    {
+        WaitForSingleObject(g_recvThread, INFINITE);
+        CloseHandle(g_recvThread);
+        g_recvThread = nullptr;
+    }
+
+    closesocket(g_socket);
+    g_socket = INVALID_SOCKET;
+
+    {
+        LockGuard guard(&g_stateLock);
+        g_serviceId = 0;
+    }
+
+    TcpCleanup();
 }
