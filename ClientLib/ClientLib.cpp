@@ -1,7 +1,7 @@
 #include "pch.h"
 #include "ClientLib.h"
 #include "../Common/Protocol.h"
-
+#include "AsyncSender.h"
 #include <Windows.h>
 
 static constexpr DWORD REQUEST_TIMEOUT = 5000;
@@ -81,6 +81,8 @@ static void FailConnection()
         }
     }
 
+    AsyncRequestStop();
+
     shutdown(g_socket, SD_BOTH);
 }
 
@@ -119,7 +121,8 @@ static void CompleteRequest(const ProtocolMessage& message)
             int status = message.status;
 
             if (message.dataSize != 0 ||
-                (message.type == MessageType::ACK && status != CLIENT_OK) ||
+                (message.type == MessageType::ACK &&
+                    status != CLIENT_OK) ||
                 (message.type == MessageType::ERROR_RESPONSE &&
                     (status < 2 || status > 12)))
             {
@@ -182,7 +185,8 @@ static DWORD WINAPI TClientRecv(LPVOID)
             {
                 try
                 {
-                    callback(message.data,
+                    callback(
+                        message.data,
                         static_cast<int>(message.dataSize));
                 }
                 catch (...)
@@ -208,6 +212,8 @@ static DWORD WINAPI TClientRecv(LPVOID)
             message.type == MessageType::ERROR_RESPONSE)
         {
             CompleteRequest(message);
+
+            AsyncHandleResponse(message);
         }
         else
         {
@@ -230,7 +236,8 @@ static int SendAndWait(ProtocolMessage& message)
 {
     PendingRequest pending{};
 
-    pending.event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
+    pending.event = CreateEvent(
+        nullptr, FALSE, FALSE, nullptr);
 
     if (pending.event == nullptr)
         return CLIENT_INTERNAL_ERROR;
@@ -273,7 +280,8 @@ static int SendAndWait(ProtocolMessage& message)
             ? static_cast<DWORD>(pending.deadline - now)
             : 0;
 
-        waitResult = WaitForSingleObject(pending.event, remaining);
+        waitResult = WaitForSingleObject(
+            pending.event, remaining);
     }
 
     int result;
@@ -305,7 +313,7 @@ static int SendAndWait(ProtocolMessage& message)
     return result;
 }
 
-// Uspostavlja TCP vezu i pokrece prijemnu nit.
+// Uspostavlja TCP vezu i pokrece radne niti.
 bool ClientLibConnect(const char* ip, std::uint16_t port)
 {
     LockGuard lifecycle(&g_lifecycleLock);
@@ -346,12 +354,26 @@ bool ClientLibConnect(const char* ip, std::uint16_t port)
         g_nextRequestId = 1;
     }
 
+    // Pokretanje niti za asinhrono slanje.
+    if (!AsyncStart(SendFrame))
+    {
+        FailConnection();
+        closesocket(g_socket);
+        g_socket = INVALID_SOCKET;
+        TcpCleanup();
+
+        return false;
+    }
+
+    // Pokretanje niti za prijem poruka.
     g_recvThread = CreateThread(
         nullptr, 0, TClientRecv, nullptr, 0, nullptr);
 
     if (g_recvThread == nullptr)
     {
         FailConnection();
+        AsyncDestroy();
+
         closesocket(g_socket);
         g_socket = INVALID_SOCKET;
         TcpCleanup();
@@ -410,7 +432,7 @@ bool RegisterService(int serviceId)
     return true;
 }
 
-// Sinhrono slanje podataka udaljenom procesu.
+// Sinhrono i asinhrono slanje podataka udaljenom procesu.
 int SendData(int serviceId, void* data, int dataSize, int mode)
 {
     LockGuard lifecycle(&g_lifecycleLock, true);
@@ -423,8 +445,10 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
         MAX_PROTOCOL_DATA_SIZE)
         return CLIENT_MESSAGE_TOO_LARGE;
 
-    if (mode != MODE_SYNC)
+    if (mode != MODE_SYNC && mode != MODE_ASYNC)
         return CLIENT_INVALID_ARGUMENT;
+
+    std::uint32_t requestId = 0;
 
     {
         LockGuard guard(&g_stateLock);
@@ -434,8 +458,27 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
 
         if (g_serviceId != serviceId)
             return CLIENT_NOT_REGISTERED;
+
+        if (mode == MODE_ASYNC)
+        {
+            if (g_nextRequestId == 0)
+                return CLIENT_INTERNAL_ERROR;
+
+            requestId = g_nextRequestId++;
+        }
     }
 
+    // Asinhrona poruka se kopira u kruzni red.
+    if (mode == MODE_ASYNC)
+    {
+        return AsyncEnqueue(
+            serviceId,
+            requestId,
+            data,
+            static_cast<std::uint32_t>(dataSize));
+    }
+
+    // Sinhrona poruka se odmah salje i ceka odgovor.
     ProtocolMessage request{};
 
     request.type = MessageType::DATA_SYNC;
@@ -446,13 +489,16 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
     return SendAndWait(request);
 }
 
-// Odjava i uredno gasenje prijemne niti.
+// Odjava i uredno gasenje radnih niti.
 void ClientLibDisconnect()
 {
     LockGuard lifecycle(&g_lifecycleLock);
 
     if (g_socket == INVALID_SOCKET)
         return;
+
+    // Zaustavljanje asinhronog slanja.
+    AsyncStopAndJoin();
 
     int serviceId;
 
@@ -480,6 +526,8 @@ void ClientLibDisconnect()
         CloseHandle(g_recvThread);
         g_recvThread = nullptr;
     }
+
+    AsyncDestroy();
 
     closesocket(g_socket);
     g_socket = INVALID_SOCKET;

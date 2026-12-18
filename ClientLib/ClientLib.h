@@ -24,6 +24,10 @@ enum ClientStatus
 
 using ReceiveCallback = void (*)(void*, int);
 
+using AsyncResultCallback = void (*)(std::uint32_t, int);
+
+void SetAsyncResultCallback(AsyncResultCallback callback);
+
 bool ClientLibConnect(const char* ip, std::uint16_t port);
 
 bool RegisterService(int serviceId);

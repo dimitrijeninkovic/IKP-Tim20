@@ -19,6 +19,16 @@ void ReceiveData(void* data, int dataSize)
     std::cout << "\n";
 }
 
+// Callback za rezultat asinhronog slanja.
+void OnAsyncResult(std::uint32_t requestId, int status)
+{
+    std::cout << "\n[ASYNC RESULT] Request "
+        << requestId
+        << ", status: "
+        << status
+        << "\n";
+}
+
 int main(int argc, char* argv[])
 {
     if (argc != 2)
@@ -33,6 +43,7 @@ int main(int argc, char* argv[])
         return 1;
 
     SetReceiveCallback(ReceiveData);
+    SetAsyncResultCallback(OnAsyncResult);
 
     if (!ClientLibConnect("127.0.0.1",
         static_cast<std::uint16_t>(port)))
@@ -49,7 +60,9 @@ int main(int argc, char* argv[])
     }
 
     std::cout << "Service 5 registered.\n";
-    std::cout << "Enter message or 'exit' to quit.\n";
+    std::cout << "Enter message for SYNC mode.\n";
+    std::cout << "Enter 'async <message>' for ASYNC mode.\n";
+    std::cout << "Enter 'exit' to quit.\n";
 
     std::string message;
 
@@ -58,13 +71,23 @@ int main(int argc, char* argv[])
         if (message == "exit")
             break;
 
+        int mode = MODE_SYNC;
+
+        if (message.rfind("async ", 0) == 0)
+        {
+            mode = MODE_ASYNC;
+            message.erase(0, 6);
+        }
+
         int status = SendData(
             5,
             message.data(),
             static_cast<int>(message.size()),
-            MODE_SYNC);
+            mode);
 
-        std::cout << "SendData status: " << status << "\n";
+        std::cout << "SendData status: "
+            << status
+            << "\n";
     }
 
     ClientLibDisconnect();

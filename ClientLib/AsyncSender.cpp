@@ -1,0 +1,464 @@
+#include "pch.h"
+#include "AsyncSender.h"
+#include "../Common/CircularQueue.h"
+
+#include <Windows.h>
+#include <new>
+
+static constexpr DWORD ASYNC_TIMEOUT = 5000;
+static constexpr unsigned int MAX_IN_FLIGHT = 64;
+
+static CircularQueue g_queue{};
+
+static SRWLOCK g_asyncLock = SRWLOCK_INIT;
+
+static HANDLE g_items = nullptr;
+static HANDLE g_stop = nullptr;
+static HANDLE g_thread = nullptr;
+
+static bool g_accepting = false;
+
+static AsyncSendFunction g_send = nullptr;
+static AsyncResultCallback g_resultCallback = nullptr;
+
+// Poruke koje su skinute iz reda i cekaju rezultat.
+struct AsyncPending
+{
+    QueueMessage message;
+    ULONGLONG deadline;
+    bool completed;
+    AsyncPending* next;
+};
+
+static AsyncPending* g_inFlight = nullptr;
+static unsigned int g_inFlightCount = 0;
+
+// Callback aplikacije postavlja se pre pokretanja konekcije.
+void SetAsyncResultCallback(AsyncResultCallback callback)
+{
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    if (g_thread == nullptr)
+        g_resultCallback = callback;
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+}
+
+// Obavestava aplikaciju bez zadrzavanja brave.
+static void NotifyResult(std::uint32_t requestId, int status)
+{
+    AcquireSRWLockShared(&g_asyncLock);
+
+    AsyncResultCallback callback = g_resultCallback;
+
+    ReleaseSRWLockShared(&g_asyncLock);
+
+    if (callback != nullptr)
+    {
+        try
+        {
+            callback(requestId, status);
+        }
+        catch (...)
+        {
+            // Izuzetak aplikacije ne sme ugasiti radnu nit.
+        }
+    }
+}
+
+// Evidentira rezultat samo jednom.
+static void CompleteAsync(
+    int serviceId,
+    std::uint32_t requestId,
+    int status)
+{
+    bool notify = false;
+
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    for (AsyncPending* p = g_inFlight; p; p = p->next)
+    {
+        if (p->message.serviceId == serviceId &&
+            p->message.requestId == requestId &&
+            !p->completed)
+        {
+            if (GetTickCount64() >= p->deadline)
+                status = CLIENT_TIMEOUT;
+
+            p->completed = true;
+            notify = true;
+            break;
+        }
+    }
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+
+    if (notify)
+        NotifyResult(requestId, status);
+}
+
+// Obradjuje ACK ili ERROR iz prijemne niti.
+void AsyncHandleResponse(const ProtocolMessage& message)
+{
+    int status = message.status;
+
+    if (message.dataSize != 0 ||
+        (message.type == MessageType::ACK &&
+            status != CLIENT_OK) ||
+        (message.type == MessageType::ERROR_RESPONSE &&
+            (status < 2 || status > 12)))
+    {
+        status = CLIENT_PROTOCOL_ERROR;
+    }
+
+    CompleteAsync(
+        message.serviceId,
+        message.requestId,
+        status);
+}
+
+// Oslobadja zavrsene, istekle ili otkazane zahteve.
+static void ReapPending(bool stopping)
+{
+    while (true)
+    {
+        AsyncPending* removed = nullptr;
+        bool notify = false;
+        int status = CLIENT_TIMEOUT;
+
+        AcquireSRWLockExclusive(&g_asyncLock);
+
+        AsyncPending** current = &g_inFlight;
+
+        while (*current)
+        {
+            AsyncPending* p = *current;
+
+            if (p->completed ||
+                stopping ||
+                GetTickCount64() >= p->deadline)
+            {
+                *current = p->next;
+
+                removed = p;
+                notify = !p->completed;
+
+                if (stopping)
+                    status = CLIENT_CONNECTION_LOST;
+
+                --g_inFlightCount;
+
+                break;
+            }
+
+            current = &p->next;
+        }
+
+        ReleaseSRWLockExclusive(&g_asyncLock);
+
+        if (removed == nullptr)
+            break;
+
+        if (notify)
+        {
+            NotifyResult(
+                removed->message.requestId,
+                status);
+        }
+
+        CircularQueueFreeMessage(&removed->message);
+
+        delete removed;
+    }
+}
+
+// Prazni poruke koje jos nisu poslate.
+static void FlushQueue()
+{
+    while (true)
+    {
+        QueueMessage message{};
+
+        AcquireSRWLockExclusive(&g_asyncLock);
+
+        bool found = CircularQueueDequeue(
+            &g_queue, &message);
+
+        ReleaseSRWLockExclusive(&g_asyncLock);
+
+        if (!found)
+            break;
+
+        NotifyResult(
+            message.requestId,
+            CLIENT_CONNECTION_LOST);
+
+        CircularQueueFreeMessage(&message);
+    }
+}
+
+// Radna nit za asinhrono slanje.
+static DWORD WINAPI TAsyncSend(LPVOID)
+{
+    HANDLE events[2] = { g_stop, g_items };
+
+    while (true)
+    {
+        ReapPending(false);
+
+        if (WaitForSingleObject(g_stop, 0) ==
+            WAIT_OBJECT_0)
+            break;
+
+        AcquireSRWLockShared(&g_asyncLock);
+
+        bool full = g_inFlightCount >= MAX_IN_FLIGHT;
+
+        ReleaseSRWLockShared(&g_asyncLock);
+
+        if (full)
+        {
+            WaitForSingleObject(g_stop, 10);
+            continue;
+        }
+
+        DWORD result = WaitForMultipleObjects(
+            2, events, FALSE, 100);
+
+        if (result == WAIT_OBJECT_0)
+            break;
+
+        if (result == WAIT_TIMEOUT)
+            continue;
+
+        if (result != WAIT_OBJECT_0 + 1)
+        {
+            AsyncRequestStop();
+            break;
+        }
+
+        QueueMessage queued{};
+
+        AcquireSRWLockExclusive(&g_asyncLock);
+
+        bool found = g_accepting &&
+            CircularQueueDequeue(&g_queue, &queued);
+
+        ReleaseSRWLockExclusive(&g_asyncLock);
+
+        if (!found)
+            continue;
+
+        AsyncPending* pending =
+            new (std::nothrow) AsyncPending{};
+
+        if (pending == nullptr)
+        {
+            NotifyResult(
+                queued.requestId,
+                CLIENT_INTERNAL_ERROR);
+
+            CircularQueueFreeMessage(&queued);
+
+            continue;
+        }
+
+        pending->message = queued;
+        pending->deadline =
+            GetTickCount64() + ASYNC_TIMEOUT;
+
+        AcquireSRWLockExclusive(&g_asyncLock);
+
+        bool active = g_accepting;
+
+        if (active)
+        {
+            pending->next = g_inFlight;
+            g_inFlight = pending;
+            ++g_inFlightCount;
+        }
+
+        ReleaseSRWLockExclusive(&g_asyncLock);
+
+        if (!active)
+        {
+            NotifyResult(
+                queued.requestId,
+                CLIENT_CONNECTION_LOST);
+
+            CircularQueueFreeMessage(&pending->message);
+
+            delete pending;
+            break;
+        }
+
+        ProtocolMessage request{};
+
+        request.type = MessageType::DATA_ASYNC;
+        request.serviceId = queued.serviceId;
+        request.requestId = queued.requestId;
+        request.dataSize = queued.dataSize;
+        request.data = queued.data;
+
+        if (!g_send(request))
+        {
+            CompleteAsync(
+                queued.serviceId,
+                queued.requestId,
+                CLIENT_CONNECTION_LOST);
+
+            AsyncRequestStop();
+        }
+    }
+
+    FlushQueue();
+    ReapPending(true);
+
+    return 0;
+}
+
+// Inicijalizuje red, semafor, stop event i radnu nit.
+bool AsyncStart(AsyncSendFunction sendFunction)
+{
+    if (sendFunction == nullptr)
+        return false;
+
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    if (g_thread != nullptr ||
+        !CircularQueueInit(&g_queue))
+    {
+        ReleaseSRWLockExclusive(&g_asyncLock);
+        return false;
+    }
+
+    g_items = CreateSemaphore(
+        nullptr, 0, MAX_QUEUE_CAPACITY, nullptr);
+
+    g_stop = CreateEvent(nullptr, TRUE, FALSE, nullptr);
+
+    if (g_items != nullptr && g_stop != nullptr)
+    {
+        g_send = sendFunction;
+        g_accepting = true;
+
+        g_thread = CreateThread(
+            nullptr, 0, TAsyncSend, nullptr, 0, nullptr);
+    }
+
+    bool success = g_thread != nullptr;
+
+    if (!success)
+    {
+        g_accepting = false;
+
+        if (g_items != nullptr)
+            CloseHandle(g_items);
+
+        if (g_stop != nullptr)
+            CloseHandle(g_stop);
+
+        g_items = nullptr;
+        g_stop = nullptr;
+        g_send = nullptr;
+
+        CircularQueueDestroy(&g_queue);
+    }
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+
+    return success;
+}
+
+// Kopira podatke u kruzni red i odmah vraca rezultat.
+int AsyncEnqueue(
+    int serviceId,
+    std::uint32_t requestId,
+    const void* data,
+    std::uint32_t dataSize)
+{
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    int result;
+
+    if (!g_accepting)
+    {
+        result = CLIENT_CONNECTION_LOST;
+    }
+    else if (g_resultCallback == nullptr)
+    {
+        result = CLIENT_INVALID_ARGUMENT;
+    }
+    else if (g_queue.count >= MAX_QUEUE_CAPACITY ||
+        g_queue.queuedBytes + dataSize > MAX_QUEUE_BYTES)
+    {
+        result = CLIENT_QUEUE_FULL;
+    }
+    else if (!CircularQueueEnqueue(
+        &g_queue, serviceId, requestId, data, dataSize))
+    {
+        result = CLIENT_INTERNAL_ERROR;
+    }
+    else
+    {
+        if (!ReleaseSemaphore(g_items, 1, nullptr))
+        {
+            g_accepting = false;
+            SetEvent(g_stop);
+        }
+
+        result = CLIENT_OK_QUEUED;
+    }
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+
+    return result;
+}
+
+// Zaustavlja prihvatanje novih poruka.
+void AsyncRequestStop()
+{
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    g_accepting = false;
+
+    if (g_stop != nullptr)
+        SetEvent(g_stop);
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+}
+
+// Ceka da se async nit uredno zavrsi.
+void AsyncStopAndJoin()
+{
+    AsyncRequestStop();
+
+    if (g_thread != nullptr)
+        WaitForSingleObject(g_thread, INFINITE);
+}
+
+// Oslobadja sve resurse asinhronog modula.
+void AsyncDestroy()
+{
+    AsyncStopAndJoin();
+
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    if (g_thread != nullptr)
+        CloseHandle(g_thread);
+
+    if (g_items != nullptr)
+        CloseHandle(g_items);
+
+    if (g_stop != nullptr)
+        CloseHandle(g_stop);
+
+    g_thread = nullptr;
+    g_items = nullptr;
+    g_stop = nullptr;
+    g_send = nullptr;
+
+    CircularQueueDestroy(&g_queue);
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+}
