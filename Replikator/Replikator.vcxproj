@@ -128,10 +128,12 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="PeerConnection.cpp" />
+    <ClCompile Include="PendingTable.cpp" />
     <ClCompile Include="Replikator.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="PeerConnection.h" />
+    <ClInclude Include="PendingTable.h" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Common\Common.vcxproj">
