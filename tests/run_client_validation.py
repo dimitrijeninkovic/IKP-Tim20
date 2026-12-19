@@ -221,6 +221,17 @@ class Validation:
         self.receiver = self.client(rp, "client-b")
         return f"registered service 5 on both peers; ports {lp}, {rp}"
 
+    def api_boundaries(self):
+        incoming = self.receiver.mark()
+        start = self.sender.send("api boundaries")
+        end = self.sender.wait(r"^API BOUNDARIES (PASSED|FAILED)$", start, 30)
+        lines = self.sender.block(start, end)
+        require(lines[-1] == "API BOUNDARIES PASSED", "ClientLib API boundary check failed: " + "; ".join(lines))
+        self.stats(self.receiver)
+        first = self.receiver.wait(r"^\[RECEIVED\]\s*$", incoming, 10)
+        self.receiver.wait(r"^\[RECEIVED\]\s*$", first + 1, 10)
+        return "invalid arguments, registration, request IDs and zero SYNC/ASYNC payloads verified"
+
     def stats(self, client):
         start = client.send("stats")
         end = client.wait(r"^Order errors: \d+$", start)
@@ -326,10 +337,14 @@ class Validation:
             stamp = int(event["timestamp_ms"])
             kind = event["event"]
             require(old == capacity and stamp >= last_time, "Inconsistent queue trace")
-            require((kind == "GROW" and new > old) or
-                    (kind == "SHRINK" and new < old) or
+            count = int(event["count"])
+            queued_bytes = int(event["queued_bytes"])
+            require(0 <= count <= new and queued_bytes == count * 64,
+                    "Inconsistent queue occupancy")
+            require((kind == "GROW" and new == old * 2 and count == old + 1) or
+                    (kind == "SHRINK" and new == old // 2 and count < old // 4) or
                     (kind in ("START", "END") and new == old),
-                    "Unexpected queue resize direction")
+                    "Unexpected resize factor or threshold")
             capacity, last_time = new, stamp
         self.delay(self.receiver, 0)
         return f"{detail}; capacity {initial}->{peak}->{current}; grow={grows}, shrink={shrinks}"
@@ -383,6 +398,7 @@ class Validation:
     def run(self):
         try:
             self.case("startup_and_registration", self.setup)
+            self.case("client_api_boundaries", self.api_boundaries)
             for size in (64, 65536):
                 for mode in ("sync", "async"):
                     self.case(f"benchmark_{mode}_{size}",

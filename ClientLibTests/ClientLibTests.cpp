@@ -204,6 +204,97 @@ void ResetStats()
     std::cout << "Receiver statistics reset.\n";
 }
 
+// Proverava javni API posle povezivanja oba servisa (bez promene biblioteke).
+static void RunApiBoundaries()
+{
+    if (g_asyncAccepted != g_asyncOk.load() + g_asyncFailed.load())
+    {
+        std::cout << "API BOUNDARIES FAILED: pending requests\n";
+        std::cout << "API BOUNDARIES FAILED\n";
+        return;
+    }
+
+    bool passed = true;
+    auto expect = [&passed](const char* name, int actual, int expected)
+    {
+        if (actual != expected)
+        {
+            passed = false;
+            std::cout << "API check failed: " << name
+                << ", expected " << expected << ", got " << actual << "\n";
+        }
+    };
+
+    unsigned char data[65537]{};
+    expect("invalid registration", RegisterService(0), false);
+    expect("duplicate registration", RegisterService(5), false);
+
+    for (int mode = MODE_SYNC; mode <= MODE_ASYNC; ++mode)
+    {
+        expect("invalid service ID", SendData(0, data, 1, mode),
+            CLIENT_INVALID_ARGUMENT);
+        expect("negative size", SendData(5, data, -1, mode),
+            CLIENT_INVALID_ARGUMENT);
+        expect("null payload", SendData(5, nullptr, 1, mode),
+            CLIENT_INVALID_ARGUMENT);
+        expect("oversize payload", SendData(5, data, static_cast<int>(sizeof(data)), mode),
+            CLIENT_MESSAGE_TOO_LARGE);
+        expect("unregistered service ID", SendData(6, data, 1, mode),
+            CLIENT_NOT_REGISTERED);
+    }
+
+    std::uint32_t id = 123;
+    expect("invalid mode", SendDataTracked(5, data, 1, 0, &id),
+        CLIENT_INVALID_ARGUMENT);
+    expect("rejected request ID cleared", id == 0, true);
+
+    id = 123;
+    expect("zero SYNC payload", SendDataTracked(5, nullptr, 0, MODE_SYNC, &id),
+        CLIENT_OK);
+    expect("SYNC request ID cleared", id == 0, true);
+
+    const int initialOk = g_asyncOk.load();
+    const int initialFailed = g_asyncFailed.load();
+    g_batchRunning.store(true);
+    {
+        std::lock_guard<std::mutex> guard(g_latencyMutex);
+        g_latencyResultCount = 0;
+        g_collectLatency = true;
+    }
+
+    id = 0;
+    const int status = SendDataTracked(5, nullptr, 0, MODE_ASYNC, &id);
+    expect("zero ASYNC payload", status, CLIENT_OK_QUEUED);
+    expect("accepted ASYNC request ID", id != 0, true);
+
+    if (status == CLIENT_OK_QUEUED)
+    {
+        ++g_asyncAccepted;
+        const auto deadline = Clock::now() + std::chrono::seconds(10);
+        while (Clock::now() < deadline &&
+            g_asyncOk.load() + g_asyncFailed.load() == initialOk + initialFailed)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+
+    expect("ASYNC confirmations", g_asyncOk.load() - initialOk, 1);
+    expect("ASYNC failures", g_asyncFailed.load() - initialFailed, 0);
+    {
+        std::lock_guard<std::mutex> guard(g_latencyMutex);
+        g_collectLatency = false;
+        expect("ASYNC result count", g_latencyResultCount, 1);
+        if (g_latencyResultCount == 1)
+        {
+            expect("ASYNC matching request ID", g_latencyResults[0].id == id, true);
+            expect("ASYNC callback result", g_latencyResults[0].status, CLIENT_OK);
+        }
+    }
+    std::cout << (passed ? "API BOUNDARIES PASSED" : "API BOUNDARIES FAILED")
+        << std::endl;
+    g_batchRunning.store(false);
+}
+
 // Automatsko slanje veceg broja poruka.
 void RunBatch(int mode, int count, int dataSize)
 {
@@ -713,6 +804,7 @@ int main(int argc, char* argv[])
     std::cout << "  batch sync <count> <size>\n";
     std::cout << "  batch async <count> <size>\n";
     std::cout << "  delay <milliseconds>\n";
+    std::cout << "  api boundaries\n";
     std::cout << "  queue reset\n";
     std::cout << "  queue stats\n";
     std::cout << "  stats\n";
@@ -743,6 +835,12 @@ int main(int argc, char* argv[])
             std::cout << "Receive delay: "
                 << delay << " ms\n";
 
+            continue;
+        }
+
+        if (message == "api boundaries")
+        {
+            RunApiBoundaries();
             continue;
         }
 
