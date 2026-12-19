@@ -31,6 +31,10 @@ struct ClientContext
 {
     volatile LONG refs = 1;
     ClientContext* registryNext = nullptr;
+    uint64_t registration = 0;
+    // Only TPeerRecv builds and walks this pinned snapshot.
+    ClientContext* notifyNext = nullptr;
+    uint64_t notifyRegistration = 0;
     SOCKET socket = INVALID_SOCKET;
     HANDLE thread = nullptr;
     CRITICAL_SECTION sendLock{};       // CS_clientSend
@@ -165,13 +169,42 @@ static void Finish(ReplikatorServer* server, Pending* list, uint8_t status,
     }
 }
 
+static bool SendPeerState(ClientContext* client, bool connected)
+{
+    return SendResult(client, connected ? MessageType::PEER_UP : MessageType::PEER_DOWN,
+        client->registeredId, 0, connected ? REPL_STATUS_OK : CONNECTION_LOST);
+}
+
+// TPeerRecv serializes transitions. Never hold registryLock during socket I/O.
 void OnPeerState(ReplikatorServer* server, uint64_t session)
 {
     EnterCriticalSection(&server->registryLock);
     auto old = server->session;
+    if (old == session)
+    {
+        LeaveCriticalSection(&server->registryLock);
+        return;
+    }
     server->session = session;
+    auto snapshot = server->registered;
+    for (auto c = snapshot; c; c = c->registryNext)
+    {
+        InterlockedIncrement(&c->refs);
+        c->notifyNext = c->registryNext;
+        c->notifyRegistration = c->registration;
+    }
     Pending* lost = old ? PinBatch(server->pending.Extract(nullptr, old, 0)) : nullptr;
     LeaveCriticalSection(&server->registryLock);
+    while (snapshot)
+    {
+        auto c = snapshot;
+        snapshot = c->notifyNext;
+        EnterCriticalSection(&c->sendLock);
+        if (c->registeredId && c->registration == c->notifyRegistration)
+            SendPeerState(c, session != 0);
+        LeaveCriticalSection(&c->sendLock);
+        ReleaseClient(c);
+    }
     Finish(server, lost, CONNECTION_LOST, false, true);
 }
 
@@ -298,12 +331,18 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
             id, message.requestId, REPL_STATUS_ALREADY_REGISTERED);
     }
 
+    // Hold the recursive send lock from publication through ACK + initial
+    // state. A transition either precedes the snapshot or follows both frames.
+    EnterCriticalSection(&client->sendLock);
     EnterCriticalSection(&server->registryLock);
+    bool connected = server->session != 0;
     SOCKET existing = INVALID_SOCKET;
     bool duplicate = HashMapFind(&server->registry, id, &existing);
     bool inserted = !duplicate && HashMapInsert(&server->registry, id, client->socket);
     if (inserted)
     {
+        client->registeredId = id;
+        ++client->registration;
         client->registryNext = server->registered;
         server->registered = client;
     }
@@ -311,6 +350,7 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
 
     if (!inserted)
     {
+        LeaveCriticalSection(&client->sendLock);
         std::printf("[REG] Odbijena registracija ID %d (%s).\n", id,
             duplicate ? "vec postoji" : "alokacija nije uspela");
         // No dedicated out-of-memory status exists in the current protocol.
@@ -319,11 +359,12 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
                                             : INTERNAL_ERROR);
     }
 
-    client->registeredId = id;
     std::printf("[REG] Registrovan servis ID %d.\n", id);
 
-    return SendResult(client, MessageType::ACK,
-        id, message.requestId, REPL_STATUS_OK);
+    bool ok = SendResult(client, MessageType::ACK, id, message.requestId, REPL_STATUS_OK)
+        && SendPeerState(client, connected);
+    LeaveCriticalSection(&client->sendLock);
+    return ok;
 }
 
 // Uklanja registraciju ove veze iz hash mape (ako postoji).
@@ -334,6 +375,7 @@ static void RemoveRegistration(ClientContext* client)
 
     ReplikatorServer* server = client->server;
     SOCKET found = INVALID_SOCKET;
+    EnterCriticalSection(&client->sendLock);
 
     EnterCriticalSection(&server->registryLock);
 
@@ -348,10 +390,12 @@ static void RemoveRegistration(ClientContext* client)
     if (*link) *link = client->registryNext;
     auto lost = PinBatch(server->pending.Extract(client, 0, 0));
     LeaveCriticalSection(&server->registryLock);
-    Finish(server, lost, SERVICE_DISCONNECTED, true);
+
 
     std::printf("[REG] Odjavljen servis ID %d.\n", client->registeredId);
     client->registeredId = 0;
+    LeaveCriticalSection(&client->sendLock);
+    Finish(server, lost, SERVICE_DISCONNECTED, true);
 }
 
 // Obrada UNREGISTER poruke.

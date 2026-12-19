@@ -8,6 +8,19 @@
 
 #pragma comment(lib, "Ws2_32.lib")
 
+// A peer transition can arrive while waiting for the unregister ACK.
+static bool ReceiveResult(SOCKET socket, ProtocolMessage* response)
+{
+    while (ProtocolRecv(socket, response))
+    {
+        if (response->type != MessageType::PEER_DOWN &&
+            response->type != MessageType::PEER_UP)
+            return true;
+        ProtocolFree(response);
+    }
+    return false;
+}
+
 int main(int argc, char* argv[])
 {
     if (argc != 3)
@@ -50,7 +63,7 @@ int main(int argc, char* argv[])
 
     bool registered =
         ProtocolSend(socket, request) &&
-        ProtocolRecv(socket, &response) &&
+        ReceiveResult(socket, &response) &&
         response.type == MessageType::ACK &&
         response.status == 0 &&
         response.serviceId == request.serviceId &&
@@ -78,7 +91,7 @@ int main(int argc, char* argv[])
 
     bool unregistered =
         ProtocolSend(socket, request) &&
-        ProtocolRecv(socket, &response) &&
+        ReceiveResult(socket, &response) &&
         response.type == MessageType::ACK &&
         response.status == 0 &&
         response.serviceId == request.serviceId &&

@@ -19,11 +19,21 @@ static std::uint32_t Read32(const unsigned char* source)
     return ntohl(networkValue);
 }
 
+// Type 10 is reserved. State notifications never carry a payload.
+static bool ValidFrame(std::uint8_t type, std::int32_t serviceId,
+    std::uint32_t requestId, std::uint32_t dataSize, std::uint8_t status)
+{
+    if (type >= 1 && type <= 9) return true;
+    if (serviceId <= 0 || requestId != 0 || dataSize != 0) return false;
+    return (type == static_cast<std::uint8_t>(MessageType::PEER_DOWN) && status == 7) ||
+           (type == static_cast<std::uint8_t>(MessageType::PEER_UP) && status == 0);
+}
+
 bool ProtocolSend(SOCKET s, const ProtocolMessage& message)
 {
     std::uint8_t type = static_cast<std::uint8_t>(message.type);
 
-    if (type < 1 || type > 9)
+    if (!ValidFrame(type, message.serviceId, message.requestId, message.dataSize, message.status))
         return false;
 
     if (message.dataSize > MAX_PROTOCOL_DATA_SIZE)
@@ -78,7 +88,8 @@ bool ProtocolRecv(SOCKET s, ProtocolMessage* message)
     std::uint32_t dataSize = Read32(header + 13);
     std::uint8_t type = header[4];
 
-    if (type < 1 || type > 9)
+    if (!ValidFrame(type, static_cast<std::int32_t>(Read32(header + 5)),
+        Read32(header + 9), dataSize, header[17]))
         return false;
 
     if (dataSize > MAX_PROTOCOL_DATA_SIZE ||
