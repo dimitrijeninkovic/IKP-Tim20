@@ -36,6 +36,11 @@ void SetReceiveCallback(ReceiveCallback callback);
 
 int SendData(int serviceId, void* data, int dataSize, int mode);
 
+// Dijagnosticka varijanta: vraca ID prihvacenog ASYNC zahteva.
+// Za SYNC ili neuspesan zahtev, requestId ostaje 0.
+int SendDataTracked(int serviceId, void* data, int dataSize, int mode,
+    std::uint32_t* requestId);
+
 void ClientLibDisconnect();
 
 // Dijagnosticki podaci asinhronog kruznog reda.

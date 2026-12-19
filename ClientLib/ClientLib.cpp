@@ -572,6 +572,15 @@ bool RegisterService(int serviceId)
 // Sinhrono i asinhrono slanje podataka udaljenom procesu.
 int SendData(int serviceId, void* data, int dataSize, int mode)
 {
+    return SendDataTracked(serviceId, data, dataSize, mode, nullptr);
+}
+
+int SendDataTracked(int serviceId, void* data, int dataSize, int mode,
+    std::uint32_t* acceptedRequestId)
+{
+    if (acceptedRequestId != nullptr)
+        *acceptedRequestId = 0;
+
     LockGuard lifecycle(&g_lifecycleLock, true);
 
     if (serviceId <= 0 || dataSize < 0 ||
@@ -614,12 +623,17 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
     // Asinhrona poruka se kopira u kruzni red.
     if (mode == MODE_ASYNC)
     {
-        return AsyncEnqueue(
+        int result = AsyncEnqueue(
             serviceId,
             requestId,
             data,
             static_cast<std::uint32_t>(dataSize),
             generation);
+
+        if (result == CLIENT_OK_QUEUED && acceptedRequestId != nullptr)
+            *acceptedRequestId = requestId;
+
+        return result;
     }
 
     // Sinhrona poruka se odmah salje i ceka odgovor.

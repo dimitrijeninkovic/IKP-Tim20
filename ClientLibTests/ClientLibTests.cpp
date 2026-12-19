@@ -8,6 +8,8 @@
 #include <sstream>
 #include <new>
 #include <fstream>
+#include <algorithm>
+#include <mutex>
 
 #include "../ClientLib/ClientLib.h"
 
@@ -47,6 +49,30 @@ static std::atomic<std::uint32_t> g_expectedSequence{ 1 };
 static std::atomic<bool> g_batchRunning{ false };
 
 static int g_asyncAccepted = 0;
+
+// Dijagnostika vremena od pocetka prihvacenog poziva do potvrde.
+// Fiksni nizovi, bez alokacija u callback-u. Najvise 10000 poruka.
+static constexpr int MAX_LATENCY_SAMPLES = 10000;
+
+struct LatencyStart
+{
+    std::uint32_t id;
+    std::int64_t timeNs;
+};
+
+struct LatencyResult
+{
+    std::uint32_t id;
+    std::int64_t timeNs;
+    int status;
+};
+
+static LatencyStart g_latencyStarts[MAX_LATENCY_SAMPLES];
+static LatencyResult g_latencyResults[MAX_LATENCY_SAMPLES];
+static double g_latencyMs[MAX_LATENCY_SAMPLES];
+static std::mutex g_latencyMutex;
+static bool g_collectLatency = false;
+static int g_latencyResultCount = 0;
 
 // Callback za primljene podatke.
 void ReceiveData(void* data, int dataSize)
@@ -124,6 +150,15 @@ void OnAsyncResult(std::uint32_t requestId, int status)
         ++g_asyncStatuses[status];
 
     std::int64_t now = TimeNs(Clock::now());
+
+    {
+        std::lock_guard<std::mutex> guard(g_latencyMutex);
+
+        if (g_collectLatency && g_latencyResultCount < MAX_LATENCY_SAMPLES)
+            g_latencyResults[g_latencyResultCount++] =
+                { requestId, now, status };
+    }
+
     std::int64_t previous = g_lastResultNs.load();
 
     while (now > previous &&
@@ -205,6 +240,13 @@ void RunBatch(int mode, int count, int dataSize)
 
     int measuredCalls = 0;
     int lastSendError = 0;
+    int latencyCount = 0;
+
+    {
+        std::lock_guard<std::mutex> guard(g_latencyMutex);
+        g_latencyResultCount = 0;
+        g_collectLatency = mode == MODE_ASYNC;
+    }
 
     int initialOk = g_asyncOk.load();
     int initialFailed = g_asyncFailed.load();
@@ -246,8 +288,10 @@ void RunBatch(int mode, int count, int dataSize)
         {
             auto callStart = Clock::now();
 
-            status = SendData(
-                5, buffer, dataSize, mode);
+            std::uint32_t requestId = 0;
+
+            status = SendDataTracked(
+                5, buffer, dataSize, mode, &requestId);
 
             auto callEnd = Clock::now();
 
@@ -260,6 +304,12 @@ void RunBatch(int mode, int count, int dataSize)
             {
                 sumCallMs += callMs;
                 ++measuredCalls;
+
+                if (mode == MODE_SYNC)
+                    g_latencyMs[latencyCount++] = callMs;
+                else
+                    g_latencyStarts[latencyCount++] =
+                        { requestId, TimeNs(callStart) };
 
                 if (callMs > maxCallMs)
                     maxCallMs = callMs;
@@ -332,6 +382,62 @@ void RunBatch(int mode, int count, int dataSize)
 
     g_batchRunning.store(false);
 
+    int resultCount = 0;
+
+    {
+        std::lock_guard<std::mutex> guard(g_latencyMutex);
+        g_collectLatency = false;
+        resultCount = g_latencyResultCount;
+    }
+
+    int latencyMeasured = latencyCount;
+
+    if (mode == MODE_ASYNC)
+    {
+        // Potvrda moze stici i pre nego sto se SendData vrati.
+        // Zato rezultate i pocetna vremena povezujemo tek sada, po ID-u.
+        std::sort(g_latencyResults, g_latencyResults + resultCount,
+            [](const LatencyResult& a, const LatencyResult& b)
+            {
+                return a.id < b.id;
+            });
+
+        latencyMeasured = 0;
+        int j = 0;
+
+        for (int i = 0; i < latencyCount; ++i)
+        {
+            const LatencyStart& sample = g_latencyStarts[i];
+
+            while (j < resultCount && g_latencyResults[j].id < sample.id)
+                ++j;
+
+            if (j < resultCount && g_latencyResults[j].id == sample.id &&
+                g_latencyResults[j].status == CLIENT_OK &&
+                g_latencyResults[j].timeNs >= sample.timeNs)
+            {
+                g_latencyMs[latencyMeasured++] =
+                    (g_latencyResults[j].timeNs - sample.timeNs) / 1000000.0;
+            }
+        }
+    }
+
+    double averageConfirmationMs = 0.0;
+    double p95ConfirmationMs = 0.0;
+    double maxConfirmationMs = 0.0;
+
+    if (latencyMeasured > 0)
+    {
+        for (int i = 0; i < latencyMeasured; ++i)
+            averageConfirmationMs += g_latencyMs[i];
+
+        averageConfirmationMs /= latencyMeasured;
+
+        std::sort(g_latencyMs, g_latencyMs + latencyMeasured);
+        p95ConfirmationMs = g_latencyMs[(95 * latencyMeasured + 99) / 100 - 1];
+        maxConfirmationMs = g_latencyMs[latencyMeasured - 1];
+    }
+
     double submissionMs =
         std::chrono::duration<double, std::milli>(
             submissionEnd - start).count();
@@ -399,6 +505,10 @@ void RunBatch(int mode, int count, int dataSize)
     std::cout << "Maximum SendData: " << maxCallMs << " ms\n";
     std::cout << "Messages/sec: " << messagesPerSecond << "\n";
     std::cout << "Throughput: " << throughputMiB << " MiB/s\n";
+    std::cout << "Confirmation latency samples: " << latencyMeasured << "\n";
+    std::cout << "Average confirmation latency: " << averageConfirmationMs << " ms\n";
+    std::cout << "P95 confirmation latency: " << p95ConfirmationMs << " ms\n";
+    std::cout << "Maximum confirmation latency: " << maxConfirmationMs << " ms\n";
     std::cout << "Not submitted: "
         << count - accepted - rejected << "\n";
 
@@ -421,6 +531,34 @@ void RunBatch(int mode, int count, int dataSize)
 
     std::cout << (passed ? "BATCH PASSED" : "BATCH FAILED")
         << "\n";
+
+    const char* latencyFile = "replication_latency.csv";
+
+    std::ifstream latencyCheck(latencyFile, std::ios::binary | std::ios::ate);
+    bool latencyHeader = !latencyCheck ||
+        latencyCheck.tellg() == std::streampos(0);
+    latencyCheck.close();
+
+    std::ofstream latencyCsv(latencyFile, std::ios::app);
+
+    if (latencyCsv)
+    {
+        if (latencyHeader)
+            latencyCsv << "mode,payload_bytes,requested,confirmed,measured,"
+                << "average_confirmation_ms,p95_confirmation_ms,"
+                << "max_confirmation_ms,passed\n";
+
+        latencyCsv << (mode == MODE_SYNC ? "SYNC" : "ASYNC") << ','
+            << dataSize << ',' << count << ',' << confirmed << ','
+            << latencyMeasured << ',' << averageConfirmationMs << ','
+            << p95ConfirmationMs << ',' << maxConfirmationMs << ','
+            << (passed && latencyMeasured == confirmed ? 1 : 0) << '\n';
+
+        std::cout << "Latency saved to " << latencyFile << "\n";
+    }
+
+    if (latencyMeasured != confirmed)
+        std::cout << "WARNING: confirmation latency sample count mismatch.\n";
 
     const char* csvName = "replication_benchmarks.csv";
 
