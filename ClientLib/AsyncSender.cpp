@@ -17,6 +17,8 @@ static HANDLE g_stop = nullptr;
 static HANDLE g_thread = nullptr;
 
 static bool g_accepting = false;
+static bool g_peerConnected = false;
+static std::uint64_t g_peerGeneration = 0;
 
 static AsyncSendFunction g_send = nullptr;
 static AsyncResultCallback g_resultCallback = nullptr;
@@ -63,6 +65,59 @@ static void NotifyResult(std::uint32_t requestId, int status)
         {
             // Izuzetak aplikacije ne sme ugasiti radnu nit.
         }
+    }
+}
+
+// Ponistava zahteve pri prekidu peer veze bez gasenja async niti.
+void AsyncSetPeerState(bool connected, std::uint64_t generation)
+{
+    std::uint32_t cancelled[MAX_QUEUE_CAPACITY + MAX_IN_FLIGHT];
+    unsigned int count = 0;
+
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    if (!g_accepting)
+    {
+        ReleaseSRWLockExclusive(&g_asyncLock);
+        return;
+    }
+
+    g_peerConnected = connected;
+    g_peerGeneration = generation;
+
+    if (!connected)
+    {
+        QueueMessage message{};
+
+        // Odbacivanje svih poruka koje jos cekaju u redu.
+        while (CircularQueueDequeue(&g_queue, &message))
+        {
+            cancelled[count++] = message.requestId;
+            CircularQueueFreeMessage(&message);
+        }
+
+        // Uklanjanje preostalih signala za odbacene poruke.
+        while (WaitForSingleObject(g_items, 0) == WAIT_OBJECT_0)
+        {
+        }
+
+        // Zavrsavanje nepotvrdjenih zahteva samo jednom.
+        for (AsyncPending* p = g_inFlight; p; p = p->next)
+        {
+            if (!p->completed)
+            {
+                p->completed = true;
+                cancelled[count++] = p->message.requestId;
+            }
+        }
+    }
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+
+    // Callback se nikada ne poziva dok je brava zauzeta.
+    for (unsigned int i = 0; i < count; ++i)
+    {
+        NotifyResult(cancelled[i], CLIENT_CONNECTION_LOST);
     }
 }
 
@@ -238,58 +293,39 @@ static DWORD WINAPI TAsyncSend(LPVOID)
         }
 
         QueueMessage queued{};
+        AsyncPending* pending = new (std::nothrow) AsyncPending{};
+        std::uint64_t generation = 0;
 
         AcquireSRWLockExclusive(&g_asyncLock);
 
-        bool found = g_accepting &&
+        bool found = g_accepting && g_peerConnected &&
             CircularQueueDequeue(&g_queue, &queued);
 
-        ReleaseSRWLockExclusive(&g_asyncLock);
-
-        if (!found)
-            continue;
-
-        AsyncPending* pending =
-            new (std::nothrow) AsyncPending{};
-
-        if (pending == nullptr)
+        if (found && pending != nullptr)
         {
-            NotifyResult(
-                queued.requestId,
-                CLIENT_INTERNAL_ERROR);
+            generation = g_peerGeneration;
 
-            CircularQueueFreeMessage(&queued);
-
-            continue;
-        }
-
-        pending->message = queued;
-        pending->deadline =
-            GetTickCount64() + ASYNC_TIMEOUT;
-
-        AcquireSRWLockExclusive(&g_asyncLock);
-
-        bool active = g_accepting;
-
-        if (active)
-        {
+            pending->message = queued;
+            pending->deadline = GetTickCount64() + ASYNC_TIMEOUT;
             pending->next = g_inFlight;
+
             g_inFlight = pending;
             ++g_inFlightCount;
         }
 
         ReleaseSRWLockExclusive(&g_asyncLock);
 
-        if (!active)
+        if (!found)
         {
-            NotifyResult(
-                queued.requestId,
-                CLIENT_CONNECTION_LOST);
-
-            CircularQueueFreeMessage(&pending->message);
-
             delete pending;
-            break;
+            continue;
+        }
+
+        if (pending == nullptr)
+        {
+            NotifyResult(queued.requestId, CLIENT_INTERNAL_ERROR);
+            CircularQueueFreeMessage(&queued);
+            continue;
         }
 
         ProtocolMessage request{};
@@ -300,14 +336,12 @@ static DWORD WINAPI TAsyncSend(LPVOID)
         request.dataSize = queued.dataSize;
         request.data = queued.data;
 
-        if (!g_send(request))
+        if (!g_send(request, generation))
         {
             CompleteAsync(
                 queued.serviceId,
                 queued.requestId,
                 CLIENT_CONNECTION_LOST);
-
-            AsyncRequestStop();
         }
     }
 
@@ -333,7 +367,7 @@ bool AsyncStart(AsyncSendFunction sendFunction)
     }
 
     g_items = CreateSemaphore(
-        nullptr, 0, MAX_QUEUE_CAPACITY, nullptr);
+        nullptr, 0, MAX_QUEUE_CAPACITY + 1, nullptr);
 
     g_stop = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 
@@ -341,6 +375,8 @@ bool AsyncStart(AsyncSendFunction sendFunction)
     {
         g_send = sendFunction;
         g_accepting = true;
+        g_peerConnected = false;
+        g_peerGeneration = 0;
 
         g_thread = CreateThread(
             nullptr, 0, TAsyncSend, nullptr, 0, nullptr);
@@ -375,13 +411,15 @@ int AsyncEnqueue(
     int serviceId,
     std::uint32_t requestId,
     const void* data,
-    std::uint32_t dataSize)
+    std::uint32_t dataSize,
+    std::uint64_t generation)
 {
     AcquireSRWLockExclusive(&g_asyncLock);
 
     int result;
 
-    if (!g_accepting)
+    if (!g_accepting || !g_peerConnected ||
+        generation != g_peerGeneration)
     {
         result = CLIENT_CONNECTION_LOST;
     }
@@ -421,6 +459,7 @@ void AsyncRequestStop()
     AcquireSRWLockExclusive(&g_asyncLock);
 
     g_accepting = false;
+    g_peerConnected = false;
 
     if (g_stop != nullptr)
         SetEvent(g_stop);

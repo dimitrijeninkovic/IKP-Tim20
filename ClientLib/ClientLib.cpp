@@ -10,12 +10,16 @@ static constexpr DWORD REQUEST_TIMEOUT = 5000;
 static SOCKET g_socket = INVALID_SOCKET;
 static HANDLE g_recvThread = nullptr;
 static bool g_connected = false;
+static bool g_peerKnown = false;
+static bool g_peerConnected = false;
+static std::uint64_t g_peerGeneration = 0;
 static int g_serviceId = 0;
 static std::uint32_t g_nextRequestId = 1;
 
 static ReceiveCallback g_callback = nullptr;
 
 static SRWLOCK g_stateLock = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_peerStateChanged = CONDITION_VARIABLE_INIT;
 static SRWLOCK g_sendLock = SRWLOCK_INIT;
 static SRWLOCK g_lifecycleLock = SRWLOCK_INIT;
 
@@ -57,6 +61,7 @@ struct PendingRequest
     ULONGLONG deadline;
     int status;
     bool completed;
+    bool isData;
     PendingRequest* next;
 };
 
@@ -69,6 +74,10 @@ static void FailConnection()
         LockGuard guard(&g_stateLock);
 
         g_connected = false;
+        g_peerKnown = false;
+        g_peerConnected = false;
+
+        WakeAllConditionVariable(&g_peerStateChanged);
 
         for (PendingRequest* p = g_pending; p; p = p->next)
         {
@@ -87,7 +96,10 @@ static void FailConnection()
 }
 
 // Spasava TCP poruke od preplitanja pri slanju.
-static bool SendFrame(const ProtocolMessage& message)
+static bool SendFrameChecked(
+    const ProtocolMessage& message,
+    bool requirePeer,
+    std::uint64_t generation)
 {
     LockGuard sendGuard(&g_sendLock);
 
@@ -95,6 +107,10 @@ static bool SendFrame(const ProtocolMessage& message)
         LockGuard guard(&g_stateLock);
 
         if (!g_connected)
+            return false;
+
+        if (requirePeer &&
+            (!g_peerConnected || g_peerGeneration != generation))
             return false;
     }
 
@@ -105,6 +121,19 @@ static bool SendFrame(const ProtocolMessage& message)
     }
 
     return true;
+}
+
+static bool SendFrame(const ProtocolMessage& message)
+{
+    return SendFrameChecked(message, false, 0);
+}
+
+// Slanje samo ako zahtev pripada trenutnoj peer generaciji.
+static bool SendAsyncFrame(
+    const ProtocolMessage& message,
+    std::uint64_t generation)
+{
+    return SendFrameChecked(message, true, generation);
 }
 
 // Pronadji zahtev kome pripada ACK ili ERROR.
@@ -139,6 +168,60 @@ static void CompleteRequest(const ProtocolMessage& message)
             return;
         }
     }
+}
+
+// Obrada promene stanja veze izmedju replikatora.
+static bool HandlePeerState(const ProtocolMessage& message)
+{
+    bool connected = message.type == MessageType::PEER_UP;
+    std::uint64_t generation;
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        if (!g_connected || g_serviceId <= 0 ||
+            message.serviceId != g_serviceId)
+            return false;
+
+        if (g_peerKnown && g_peerConnected == connected)
+            return true;
+
+        generation = ++g_peerGeneration;
+
+        if (!connected)
+        {
+            g_peerConnected = false;
+
+            // Budi sinhrone zahteve koji cekaju odgovor.
+            for (PendingRequest* p = g_pending; p; p = p->next)
+            {
+                if (p->isData && !p->completed)
+                {
+                    p->status = CLIENT_CONNECTION_LOST;
+                    p->completed = true;
+
+                    SetEvent(p->event);
+                }
+            }
+        }
+    }
+
+    // Async modul se azurira bez drzanja state brave.
+    AsyncSetPeerState(connected, generation);
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        if (!g_connected)
+            return false;
+
+        g_peerKnown = true;
+        g_peerConnected = connected;
+
+        WakeAllConditionVariable(&g_peerStateChanged);
+    }
+
+    return true;
 }
 
 // Jedina nit koja cita podatke sa klijentskog soketa.
@@ -208,6 +291,11 @@ static DWORD WINAPI TClientRecv(LPVOID)
 
             valid = SendFrame(reply);
         }
+        else if (message.type == MessageType::PEER_UP ||
+            message.type == MessageType::PEER_DOWN)
+        {
+            valid = HandlePeerState(message);
+        }
         else if (message.type == MessageType::ACK ||
             message.type == MessageType::ERROR_RESPONSE)
         {
@@ -232,9 +320,14 @@ static DWORD WINAPI TClientRecv(LPVOID)
 }
 
 // Salje zahtev i ceka odgovarajucu potvrdu.
-static int SendAndWait(ProtocolMessage& message)
+static int SendAndWait(
+    ProtocolMessage& message,
+    std::uint64_t expectedGeneration = 0)
 {
     PendingRequest pending{};
+    std::uint64_t generation = 0;
+
+    pending.isData = message.type == MessageType::DATA_SYNC;
 
     pending.event = CreateEvent(
         nullptr, FALSE, FALSE, nullptr);
@@ -250,6 +343,15 @@ static int SendAndWait(ProtocolMessage& message)
             CloseHandle(pending.event);
             return CLIENT_CONNECTION_LOST;
         }
+
+        if (pending.isData &&
+            (!g_peerConnected || g_peerGeneration != expectedGeneration))
+        {
+            CloseHandle(pending.event);
+            return CLIENT_CONNECTION_LOST;
+        }
+
+        generation = g_peerGeneration;
 
         // Ne dozvoljavamo ponovno koriscenje ID-ja unutar veze.
         if (g_nextRequestId == 0)
@@ -272,7 +374,10 @@ static int SendAndWait(ProtocolMessage& message)
 
     DWORD waitResult = WAIT_TIMEOUT;
 
-    if (SendFrame(message))
+    bool sent = SendFrameChecked(
+        message, pending.isData, generation);
+
+    if (sent)
     {
         ULONGLONG now = GetTickCount64();
 
@@ -293,7 +398,7 @@ static int SendAndWait(ProtocolMessage& message)
             result = pending.status;
         else if (waitResult == WAIT_FAILED)
             result = CLIENT_INTERNAL_ERROR;
-        else if (!g_connected)
+        else if (!sent || !g_connected)
             result = CLIENT_CONNECTION_LOST;
         else
             result = CLIENT_TIMEOUT;
@@ -350,12 +455,15 @@ bool ClientLibConnect(const char* ip, std::uint16_t port)
         LockGuard guard(&g_stateLock);
 
         g_connected = true;
+        g_peerKnown = false;
+        g_peerConnected = false;
+        g_peerGeneration = 0;
         g_serviceId = 0;
         g_nextRequestId = 1;
     }
 
     // Pokretanje niti za asinhrono slanje.
-    if (!AsyncStart(SendFrame))
+    if (!AsyncStart(SendAsyncFrame))
     {
         FailConnection();
         closesocket(g_socket);
@@ -429,7 +537,36 @@ bool RegisterService(int serviceId)
         return false;
     }
 
-    return true;
+    // Registracija je zavrsena tek kada stigne pocetno stanje peer veze.
+    bool ready = false;
+
+    {
+        LockGuard guard(&g_stateLock);
+
+        ULONGLONG deadline = GetTickCount64() + REQUEST_TIMEOUT;
+
+        while (g_connected && !g_peerKnown)
+        {
+            ULONGLONG now = GetTickCount64();
+
+            if (now >= deadline)
+                break;
+
+            if (!SleepConditionVariableSRW(
+                &g_peerStateChanged,
+                &g_stateLock,
+                static_cast<DWORD>(deadline - now),
+                0))
+                break;
+        }
+
+        ready = g_connected && g_peerKnown;
+    }
+
+    if (!ready)
+        FailConnection();
+
+    return ready;
 }
 
 // Sinhrono i asinhrono slanje podataka udaljenom procesu.
@@ -449,6 +586,7 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
         return CLIENT_INVALID_ARGUMENT;
 
     std::uint32_t requestId = 0;
+    std::uint64_t generation = 0;
 
     {
         LockGuard guard(&g_stateLock);
@@ -458,6 +596,11 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
 
         if (g_serviceId != serviceId)
             return CLIENT_NOT_REGISTERED;
+
+        if (!g_peerConnected)
+            return CLIENT_CONNECTION_LOST;
+
+        generation = g_peerGeneration;
 
         if (mode == MODE_ASYNC)
         {
@@ -475,7 +618,8 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
             serviceId,
             requestId,
             data,
-            static_cast<std::uint32_t>(dataSize));
+            static_cast<std::uint32_t>(dataSize),
+            generation);
     }
 
     // Sinhrona poruka se odmah salje i ceka odgovor.
@@ -486,7 +630,7 @@ int SendData(int serviceId, void* data, int dataSize, int mode)
     request.dataSize = static_cast<std::uint32_t>(dataSize);
     request.data = static_cast<unsigned char*>(data);
 
-    return SendAndWait(request);
+    return SendAndWait(request, generation);
 }
 
 // Odjava i uredno gasenje radnih niti.
