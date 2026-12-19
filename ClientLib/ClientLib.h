@@ -37,3 +37,47 @@ void SetReceiveCallback(ReceiveCallback callback);
 int SendData(int serviceId, void* data, int dataSize, int mode);
 
 void ClientLibDisconnect();
+
+// Dijagnosticki podaci asinhronog kruznog reda.
+struct AsyncQueueMetrics
+{
+    bool enabled;
+
+    std::uint32_t initialCapacity;
+    std::uint32_t currentCapacity;
+    std::uint32_t peakCapacity;
+
+    std::uint32_t currentCount;
+    std::uint32_t peakCount;
+
+    std::uint64_t currentBytes;
+    std::uint64_t peakBytes;
+
+    std::uint32_t growCount;
+    std::uint32_t shrinkCount;
+
+    std::uint32_t eventCount;
+    std::uint32_t droppedEvents;
+
+    std::uint64_t elapsedMs;
+};
+
+struct AsyncQueueResizeEvent
+{
+    std::uint64_t timestampMs;
+
+    std::uint32_t oldCapacity;
+    std::uint32_t newCapacity;
+    std::uint32_t count;
+
+    std::uint64_t queuedBytes;
+
+    int type;
+};
+
+void ResetAsyncQueueMetrics();
+AsyncQueueMetrics GetAsyncQueueMetrics();
+
+bool GetAsyncQueueResizeEvent(
+    std::uint32_t index,
+    AsyncQueueResizeEvent* event);

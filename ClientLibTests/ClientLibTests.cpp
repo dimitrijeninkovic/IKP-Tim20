@@ -464,6 +464,78 @@ void RunBatch(int mode, int count, int dataSize)
     }
 }
 
+// Prikaz i izvoz statistike kruznog reda.
+void ShowQueueMetrics()
+{
+    AsyncQueueMetrics metrics = GetAsyncQueueMetrics();
+
+    if (!metrics.enabled)
+    {
+        std::cout << "Use 'queue reset' before the test.\n";
+        return;
+    }
+
+    std::cout << "\n--- QUEUE STATISTICS ---\n";
+    std::cout << "Initial capacity: " << metrics.initialCapacity << "\n";
+    std::cout << "Current capacity: " << metrics.currentCapacity << "\n";
+    std::cout << "Peak capacity: " << metrics.peakCapacity << "\n";
+    std::cout << "Current count: " << metrics.currentCount << "\n";
+    std::cout << "Peak count: " << metrics.peakCount << "\n";
+    std::cout << "Current queued bytes: " << metrics.currentBytes << "\n";
+    std::cout << "Peak queued bytes: " << metrics.peakBytes << "\n";
+    std::cout << "Grow operations: " << metrics.growCount << "\n";
+    std::cout << "Shrink operations: " << metrics.shrinkCount << "\n";
+    std::cout << "Dropped events: " << metrics.droppedEvents << "\n";
+
+    std::ofstream csv("queue_resize_events.csv");
+
+    if (csv)
+    {
+        csv << "timestamp_ms,event,old_capacity,new_capacity,count,queued_bytes\n";
+
+        for (std::uint32_t i = 0; i < metrics.eventCount; ++i)
+        {
+            AsyncQueueResizeEvent event{};
+
+            if (!GetAsyncQueueResizeEvent(i, &event))
+                break;
+
+            const char* name = event.type == 1 ? "GROW" :
+                event.type == -1 ? "SHRINK" : "START";
+
+            csv << event.timestampMs << ','
+                << name << ','
+                << event.oldCapacity << ','
+                << event.newCapacity << ','
+                << event.count << ','
+                << event.queuedBytes << '\n';
+        }
+
+        csv << metrics.elapsedMs << ",END,"
+            << metrics.currentCapacity << ','
+            << metrics.currentCapacity << ','
+            << metrics.currentCount << ','
+            << metrics.currentBytes << '\n';
+
+        std::cout << "Results saved to queue_resize_events.csv\n";
+    }
+    else
+    {
+        std::cout << "Could not save queue results.\n";
+    }
+
+    bool passed =
+        metrics.growCount > 0 &&
+        metrics.shrinkCount > 0 &&
+        metrics.currentCapacity == metrics.initialCapacity &&
+        metrics.currentCount == 0 &&
+        metrics.currentBytes == 0 &&
+        metrics.droppedEvents == 0;
+
+    std::cout << (passed ? "QUEUE STRESS PASSED" : "QUEUE STRESS NOT PASSED")
+        << "\n";
+}
+
 int main(int argc, char* argv[])
 {
     if (argc != 2)
@@ -503,6 +575,8 @@ int main(int argc, char* argv[])
     std::cout << "  batch sync <count> <size>\n";
     std::cout << "  batch async <count> <size>\n";
     std::cout << "  delay <milliseconds>\n";
+    std::cout << "  queue reset\n";
+    std::cout << "  queue stats\n";
     std::cout << "  stats\n";
     std::cout << "  reset\n";
     std::cout << "  exit\n";
@@ -531,6 +605,20 @@ int main(int argc, char* argv[])
             std::cout << "Receive delay: "
                 << delay << " ms\n";
 
+            continue;
+        }
+
+        if (message == "queue reset")
+        {
+            ResetAsyncQueueMetrics();
+
+            std::cout << "Queue statistics reset.\n";
+            continue;
+        }
+
+        if (message == "queue stats")
+        {
+            ShowQueueMetrics();
             continue;
         }
 

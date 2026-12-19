@@ -35,6 +35,147 @@ struct AsyncPending
 static AsyncPending* g_inFlight = nullptr;
 static unsigned int g_inFlightCount = 0;
 
+// Statistika se vodi pod g_asyncLock.
+// Nema pisanja u fajl tokom operacija reda.
+static constexpr unsigned int MAX_QUEUE_EVENTS = 1024;
+
+static AsyncQueueMetrics g_metrics{};
+static AsyncQueueResizeEvent g_resizeEvents[MAX_QUEUE_EVENTS]{};
+static ULONGLONG g_traceStart = 0;
+
+// Poziva se iskljucivo dok je async brava zauzeta.
+static void RecordQueueEvent(
+    std::uint32_t previousCapacity,
+    int type)
+{
+    if (g_metrics.eventCount >= MAX_QUEUE_EVENTS)
+    {
+        ++g_metrics.droppedEvents;
+        return;
+    }
+
+    AsyncQueueResizeEvent& event =
+        g_resizeEvents[g_metrics.eventCount++];
+
+    event.timestampMs = GetTickCount64() - g_traceStart;
+    event.oldCapacity = previousCapacity;
+    event.newCapacity = g_queue.capacity;
+    event.count = g_queue.count;
+    event.queuedBytes = g_queue.queuedBytes;
+    event.type = type;
+}
+
+static void RecordQueueChange(std::uint32_t oldCapacity)
+{
+    if (!g_metrics.enabled)
+        return;
+
+    if (g_queue.capacity > g_metrics.peakCapacity)
+        g_metrics.peakCapacity = g_queue.capacity;
+
+    if (g_queue.count > g_metrics.peakCount)
+        g_metrics.peakCount = g_queue.count;
+
+    if (g_queue.queuedBytes > g_metrics.peakBytes)
+        g_metrics.peakBytes = g_queue.queuedBytes;
+
+    if (g_queue.capacity > oldCapacity)
+    {
+        ++g_metrics.growCount;
+        RecordQueueEvent(oldCapacity, 1);
+    }
+    else if (g_queue.capacity < oldCapacity)
+    {
+        ++g_metrics.shrinkCount;
+        RecordQueueEvent(oldCapacity, -1);
+    }
+}
+
+// FIFO operacije sa pracenjem promene kapaciteta.
+static bool TrackedEnqueue(
+    int serviceId,
+    std::uint32_t requestId,
+    const void* data,
+    std::uint32_t dataSize)
+{
+    std::uint32_t oldCapacity = g_queue.capacity;
+
+    bool result = CircularQueueEnqueue(
+        &g_queue, serviceId, requestId, data, dataSize);
+
+    RecordQueueChange(oldCapacity);
+
+    return result;
+}
+
+static bool TrackedDequeue(QueueMessage* message)
+{
+    std::uint32_t oldCapacity = g_queue.capacity;
+
+    bool result = CircularQueueDequeue(&g_queue, message);
+
+    if (result)
+        RecordQueueChange(oldCapacity);
+
+    return result;
+}
+
+void ResetAsyncQueueMetrics()
+{
+    AcquireSRWLockExclusive(&g_asyncLock);
+
+    g_metrics = {};
+
+    g_metrics.enabled = true;
+    g_metrics.initialCapacity = g_queue.capacity;
+    g_metrics.peakCapacity = g_queue.capacity;
+    g_metrics.peakCount = g_queue.count;
+    g_metrics.peakBytes = g_queue.queuedBytes;
+
+    g_traceStart = GetTickCount64();
+
+    RecordQueueEvent(g_queue.capacity, 0);
+
+    ReleaseSRWLockExclusive(&g_asyncLock);
+}
+
+AsyncQueueMetrics GetAsyncQueueMetrics()
+{
+    AcquireSRWLockShared(&g_asyncLock);
+
+    AsyncQueueMetrics result = g_metrics;
+
+    result.currentCapacity = g_queue.capacity;
+    result.currentCount = g_queue.count;
+    result.currentBytes = g_queue.queuedBytes;
+
+    if (result.enabled)
+        result.elapsedMs = GetTickCount64() - g_traceStart;
+
+    ReleaseSRWLockShared(&g_asyncLock);
+
+    return result;
+}
+
+bool GetAsyncQueueResizeEvent(
+    std::uint32_t index,
+    AsyncQueueResizeEvent* event)
+{
+    if (event == nullptr)
+        return false;
+
+    AcquireSRWLockShared(&g_asyncLock);
+
+    bool valid = index < g_metrics.eventCount;
+
+    if (valid)
+        *event = g_resizeEvents[index];
+
+    ReleaseSRWLockShared(&g_asyncLock);
+
+    return valid;
+}
+
 // Callback aplikacije postavlja se pre pokretanja konekcije.
 void SetAsyncResultCallback(AsyncResultCallback callback)
 {
@@ -90,7 +231,7 @@ void AsyncSetPeerState(bool connected, std::uint64_t generation)
         QueueMessage message{};
 
         // Odbacivanje svih poruka koje jos cekaju u redu.
-        while (CircularQueueDequeue(&g_queue, &message))
+        while (TrackedDequeue(&message))
         {
             cancelled[count++] = message.requestId;
             CircularQueueFreeMessage(&message);
@@ -236,8 +377,7 @@ static void FlushQueue()
 
         AcquireSRWLockExclusive(&g_asyncLock);
 
-        bool found = CircularQueueDequeue(
-            &g_queue, &message);
+        bool found = TrackedDequeue(&message);
 
         ReleaseSRWLockExclusive(&g_asyncLock);
 
@@ -299,7 +439,7 @@ static DWORD WINAPI TAsyncSend(LPVOID)
         AcquireSRWLockExclusive(&g_asyncLock);
 
         bool found = g_accepting && g_peerConnected &&
-            CircularQueueDequeue(&g_queue, &queued);
+            TrackedDequeue(&queued);
 
         if (found && pending != nullptr)
         {
@@ -365,6 +505,9 @@ bool AsyncStart(AsyncSendFunction sendFunction)
         ReleaseSRWLockExclusive(&g_asyncLock);
         return false;
     }
+
+    g_metrics = {};
+    g_traceStart = 0;
 
     g_items = CreateSemaphore(
         nullptr, 0, MAX_QUEUE_CAPACITY + 1, nullptr);
@@ -432,8 +575,7 @@ int AsyncEnqueue(
     {
         result = CLIENT_QUEUE_FULL;
     }
-    else if (!CircularQueueEnqueue(
-        &g_queue, serviceId, requestId, data, dataSize))
+    else if (!TrackedEnqueue(serviceId, requestId, data, dataSize))
     {
         result = CLIENT_INTERNAL_ERROR;
     }
