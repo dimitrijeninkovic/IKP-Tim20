@@ -26,6 +26,8 @@ static_assert(sizeof(BatchHeader) == 16);
 
 static std::atomic<int> g_asyncOk{ 0 };
 static std::atomic<int> g_asyncFailed{ 0 };
+static std::atomic<int> g_asyncLost{ 0 };
+static std::atomic<int> g_receiveDelayMs{ 0 };
 
 static std::atomic<int> g_received{ 0 };
 static std::atomic<int> g_invalid{ 0 };
@@ -40,6 +42,14 @@ static int g_asyncAccepted = 0;
 // Callback za primljene podatke.
 void ReceiveData(void* data, int dataSize)
 {
+    int delay = g_receiveDelayMs.load();
+
+    if (delay > 0)
+    {
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(delay));
+    }
+
     if (dataSize >= static_cast<int>(sizeof(BatchHeader)))
     {
         BatchHeader header{};
@@ -104,7 +114,12 @@ void OnAsyncResult(std::uint32_t requestId, int status)
     if (status == CLIENT_OK)
         ++g_asyncOk;
     else
+    {
+        if (status == CLIENT_CONNECTION_LOST)
+            ++g_asyncLost;
+
         ++g_asyncFailed;
+    }
 
     if (!g_batchRunning.load())
     {
@@ -167,6 +182,7 @@ void RunBatch(int mode, int count, int dataSize)
 
     int initialOk = g_asyncOk.load();
     int initialFailed = g_asyncFailed.load();
+    int initialLost = g_asyncLost.load();
 
     g_batchRunning.store(true);
 
@@ -282,6 +298,15 @@ void RunBatch(int mode, int count, int dataSize)
     std::cout << "Accepted: " << accepted << "\n";
     std::cout << "Confirmed: " << confirmed << "\n";
     std::cout << "Failed: " << failed << "\n";
+
+    if (mode == MODE_ASYNC)
+    {
+        std::cout << "Connection lost: "
+            << g_asyncLost.load() - initialLost << "\n";
+
+        std::cout << "Outstanding: "
+            << accepted - confirmed - failed << "\n";
+    }
     std::cout << "Rejected: " << rejected << "\n";
     std::cout << "Queue full retries: " << queueFull << "\n";
     std::cout << "Submission time: " << submissionMs << " ms\n";
@@ -335,6 +360,7 @@ int main(int argc, char* argv[])
     std::cout << "  async <message>\n";
     std::cout << "  batch sync <count> <size>\n";
     std::cout << "  batch async <count> <size>\n";
+    std::cout << "  delay <milliseconds>\n";
     std::cout << "  stats\n";
     std::cout << "  reset\n";
     std::cout << "  exit\n";
@@ -345,6 +371,26 @@ int main(int argc, char* argv[])
     {
         if (message == "exit")
             break;
+
+        if (message.rfind("delay ", 0) == 0)
+        {
+            std::istringstream input(message.substr(6));
+
+            int delay;
+
+            if (!(input >> delay) || delay < 0 || delay > 1000)
+            {
+                std::cout << "Invalid delay.\n";
+                continue;
+            }
+
+            g_receiveDelayMs.store(delay);
+
+            std::cout << "Receive delay: "
+                << delay << " ms\n";
+
+            continue;
+        }
 
         if (message == "stats")
         {
