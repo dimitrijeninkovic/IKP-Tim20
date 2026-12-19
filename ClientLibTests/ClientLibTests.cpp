@@ -7,6 +7,7 @@
 #include <thread>
 #include <sstream>
 #include <new>
+#include <fstream>
 
 #include "../ClientLib/ClientLib.h"
 
@@ -27,6 +28,14 @@ static_assert(sizeof(BatchHeader) == 16);
 static std::atomic<int> g_asyncOk{ 0 };
 static std::atomic<int> g_asyncFailed{ 0 };
 static std::atomic<int> g_asyncLost{ 0 };
+static std::atomic<int> g_asyncStatuses[13]{};
+static std::atomic<std::int64_t> g_lastResultNs{ 0 };
+
+static std::int64_t TimeNs(Clock::time_point time)
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        time.time_since_epoch()).count();
+}
 static std::atomic<int> g_receiveDelayMs{ 0 };
 
 static std::atomic<int> g_received{ 0 };
@@ -111,6 +120,17 @@ void ReceiveData(void* data, int dataSize)
 // Callback za asinhrone rezultate.
 void OnAsyncResult(std::uint32_t requestId, int status)
 {
+    if (status >= 0 && status <= 12)
+        ++g_asyncStatuses[status];
+
+    std::int64_t now = TimeNs(Clock::now());
+    std::int64_t previous = g_lastResultNs.load();
+
+    while (now > previous &&
+        !g_lastResultNs.compare_exchange_weak(previous, now))
+    {
+    }
+
     if (status == CLIENT_OK)
         ++g_asyncOk;
     else
@@ -180,9 +200,22 @@ void RunBatch(int mode, int count, int dataSize)
     int rejected = 0;
     int queueFull = 0;
 
+    double sumCallMs = 0.0;
+    double maxCallMs = 0.0;
+
+    int measuredCalls = 0;
+    int lastSendError = 0;
+
     int initialOk = g_asyncOk.load();
     int initialFailed = g_asyncFailed.load();
     int initialLost = g_asyncLost.load();
+
+    int initialStatuses[13]{};
+
+    for (int i = 0; i <= 12; ++i)
+        initialStatuses[i] = g_asyncStatuses[i].load();
+
+    g_lastResultNs.store(0);
 
     g_batchRunning.store(true);
 
@@ -211,8 +244,26 @@ void RunBatch(int mode, int count, int dataSize)
 
         while (true)
         {
+            auto callStart = Clock::now();
+
             status = SendData(
                 5, buffer, dataSize, mode);
+
+            auto callEnd = Clock::now();
+
+            double callMs =
+                std::chrono::duration<double, std::milli>(
+                    callEnd - callStart).count();
+
+            if ((mode == MODE_SYNC && status == CLIENT_OK) ||
+                (mode == MODE_ASYNC && status == CLIENT_OK_QUEUED))
+            {
+                sumCallMs += callMs;
+                ++measuredCalls;
+
+                if (callMs > maxCallMs)
+                    maxCallMs = callMs;
+            }
 
             if (mode != MODE_ASYNC ||
                 status != CLIENT_QUEUE_FULL)
@@ -240,6 +291,7 @@ void RunBatch(int mode, int count, int dataSize)
         else
         {
             ++rejected;
+            lastSendError = status;
 
             std::cout << "Send error: " << status << "\n";
 
@@ -288,6 +340,30 @@ void RunBatch(int mode, int count, int dataSize)
         std::chrono::duration<double, std::milli>(
             end - start).count();
 
+    // U async rezimu koristi stvarno vreme poslednjeg rezultata,
+    // umesto dodatnog kasnjenja polling petlje.
+    if (mode == MODE_ASYNC && accepted > 0 &&
+        confirmed + failed == accepted)
+    {
+        std::int64_t last = g_lastResultNs.load();
+        std::int64_t submitted = TimeNs(submissionEnd);
+
+        if (last < submitted)
+            last = submitted;
+
+        totalMs = static_cast<double>(
+            last - TimeNs(start)) / 1000000.0;
+    }
+
+    double averageCallMs = measuredCalls > 0
+        ? sumCallMs / measuredCalls : 0.0;
+
+    double messagesPerSecond = totalMs > 0
+        ? confirmed * 1000.0 / totalMs : 0.0;
+
+    double throughputMiB = messagesPerSecond *
+        dataSize / (1024.0 * 1024.0);
+
     std::cout << "\n--- BATCH RESULTS ---\n";
 
     std::cout << "Mode: "
@@ -318,8 +394,74 @@ void RunBatch(int mode, int count, int dataSize)
         failed == 0 &&
         rejected == 0;
 
+    std::cout << "Payload size: " << dataSize << " bytes\n";
+    std::cout << "Average SendData: " << averageCallMs << " ms\n";
+    std::cout << "Maximum SendData: " << maxCallMs << " ms\n";
+    std::cout << "Messages/sec: " << messagesPerSecond << "\n";
+    std::cout << "Throughput: " << throughputMiB << " MiB/s\n";
+    std::cout << "Not submitted: "
+        << count - accepted - rejected << "\n";
+
+    if (lastSendError != 0)
+        std::cout << "Last send error: " << lastSendError << "\n";
+
+    if (mode == MODE_ASYNC)
+    {
+        for (int i = 2; i <= 12; ++i)
+        {
+            int errors = g_asyncStatuses[i].load() - initialStatuses[i];
+
+            if (errors > 0)
+            {
+                std::cout << "Async status " << i
+                    << ": " << errors << "\n";
+            }
+        }
+    }
+
     std::cout << (passed ? "BATCH PASSED" : "BATCH FAILED")
         << "\n";
+
+    const char* csvName = "replication_benchmarks.csv";
+
+    std::ifstream check(csvName, std::ios::binary | std::ios::ate);
+    bool writeHeader = !check || check.tellg() == std::streampos(0);
+    check.close();
+
+    std::ofstream csv(csvName, std::ios::app);
+
+    if (csv)
+    {
+        if (writeHeader)
+        {
+            csv << "mode,payload_bytes,requested,accepted,confirmed,"
+                << "failed,rejected,queue_full_retries,submission_ms,"
+                << "total_ms,average_call_ms,max_call_ms,"
+                << "messages_per_second,throughput_mib_s,passed\n";
+        }
+
+        csv << (mode == MODE_SYNC ? "SYNC" : "ASYNC") << ','
+            << dataSize << ','
+            << count << ','
+            << accepted << ','
+            << confirmed << ','
+            << failed << ','
+            << rejected << ','
+            << queueFull << ','
+            << submissionMs << ','
+            << totalMs << ','
+            << averageCallMs << ','
+            << maxCallMs << ','
+            << messagesPerSecond << ','
+            << throughputMiB << ','
+            << (passed ? 1 : 0) << '\n';
+
+        std::cout << "Results saved to " << csvName << "\n";
+    }
+    else
+    {
+        std::cout << "Could not save benchmark results.\n";
+    }
 }
 
 int main(int argc, char* argv[])
