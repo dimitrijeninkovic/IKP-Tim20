@@ -41,11 +41,20 @@ Posle 400 poruka za zagrevanje izvršena su tri kruga. Po krugu svaki klijent š
 
 [Uzorci resursa](validation/resources.csv) uzeti su posle pražnjenja reda. Posle prvog punog kruga privatna memorija oba replikatora bila je ista kroz sva tri kruga (1.126.400 i 1.171.456 B). Kod klijenta A menjala se od 2.039.808 do 1.777.664 B, a kod B rasla od 1.761.280 preko 1.769.472 do 1.900.544 B. Broj handle-ova i niti bio je konstantan za sva četiri procesa. Privatna memorija uključuje i prostor koji alokator zadržava za ponovnu upotrebu. Sam rast tog broja ne dokazuje curenje.
 
-### UMDH – status merenja
+### UMDH - rezultati za sva četiri procesa
 
-Prvi pokušaj sa SDK 26100 nije dao validne tragove. UMDH 10.0.19041.685 je nakon zagrevanja uspešno snimio [dva replikatora](validation/umdh-initial.csv). R1 je imao 234 bloka (127.186 traženih bajtova), R2 233 bloka (130.677 bajtova). Nisu prikupljeni validni tragovi klijenta sa SegmentHeap. Za sledeći pokušaj pripremljen je poseban build opisan ispod. UAC zahtev za ponovno uključivanje UST-a je istekao. Nema parova snimaka pre i posle opterećenja, pa nalaz o curenju heap memorije ostaje otvoren.
+UMDH 10.0.19041.685 (x64) je prikupio 16 snimaka uz uključen UST. Za svaki od četiri procesa snimljeno je stanje nakon zagrevanja (400 poruka ukupno), zatim nakon svakog od tri kruga. PID svakog procesa ostao je isti. U [12 serija](validation/umdh/batches.csv) primljeno je i potvrđeno svih 6.000 SYNC i 6.000 ASYNC poruka. Smerovi su testirani naizmenično. Pre snimanja provereni su sadržaj, redosled, završetak zahteva i prazan red kapaciteta 16. Uzorci su uzeti nakon jedne sekunde mirovanja.
 
-Kod punog merenja porediti warm i round1–round3 za svaki PID posebno. U `heaps.csv` su brojevi blokova i traženi bajtovi, u `diffs.csv` su razlike u odnosu na zagrejano stanje. Za rast kroz više ponavljanja pregledati odgovarajuće stekove u `*-diff*.txt`. Ne porediti apsolutne vrednosti između različitih PID-ova ili različitih heap konfiguracija.
+| Proces | PID | Blokovi u svakom snimku | Traženi bajtovi u svakom snimku | Razlika u odnosu na zagrevanje, krugovi 1 / 2 / 3 (B) | Handle-ovi / niti |
+|---|---:|---:|---:|---:|---:|
+| R1 | 12100 | 248 | 142.367 | 0 / 0 / 0 | 79 / 7 |
+| R2 | 3116 | 257 | 134.306 | 0 / 0 / 0 | 75 / 8 |
+| Klijent A | 6732 | 253 | 150.181 | 0 / 0 / 0 | 75 / 6 |
+| Klijent B | 1136 | 253 | 135.044 | 0 / 0 / 0 | 69 / 6 |
+
+Svih [12 UMDH poređenja](validation/umdh/diffs.csv) dalo je razliku 0 B i za traženu memoriju i za režiju alokatora. [Svi evidentirani blokovi](validation/umdh/heaps.csv) imali su trag steka. Za svaki PID podudarali su se i brojevi blokova po tragu, veličini i režiji. [Broj handle-ova, niti i TCP veza](validation/umdh/resources.csv) ostao je stabilan. Sva četiri procesa uredno su se ugasila. Po završetku je UST isključen za oba programa.
+
+U ovom opterećenju nema uočenog rasta živih heap alokacija. Merenje obuhvata stanje nakon pražnjenja reda, pa ne pokazuje vršnu potrošnju tokom slanja. Za klijente je korišćen klasičan heap. Nalaz se zato ne može direktno preneti na SegmentHeap redovnog build-a. [Raniji probni snimci](validation/umdh-initial.csv) pripadaju drugim procesima i nisu uključeni u poređenja.
 
 ## Ponavljanje merenja
 
