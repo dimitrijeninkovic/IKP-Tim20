@@ -59,7 +59,46 @@ def recv(s):
     return typ, seq, status
 
 
+def stop_during_hello():
+    # Each fragment arrives before SO_RCVTIMEO, but a full HELLO would take
+    # longer than Server.stop permits. The connector must interrupt the read.
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 6001))
+        listener.listen()
+        listener.settimeout(5)
+        server = Server('connect')
+        try:
+            with listener.accept()[0] as peer:
+                peer.settimeout(5)
+                assert recv(peer) == (7, 0, 0)
+                reply = struct.pack('!IBiIIB', 14, 7, 0, 0, 0, 1)
+                peer.sendall(reply[:1])
+                done = threading.Event()
+
+                def send_fragments():
+                    for byte in reply[1:]:
+                        if done.wait(.5):
+                            return
+                        try:
+                            peer.sendall(bytes([byte]))
+                        except OSError:
+                            return
+
+                writer = threading.Thread(target=send_fragments)
+                writer.start()
+                try:
+                    server.stop()
+                    assert not server.count('Veza uspostavljena'), ''.join(server.lines)
+                finally:
+                    done.set()
+                    writer.join()
+        finally:
+            server.cleanup()
+    print('PASS: shutdown interrupts partial HELLO without publishing a session', flush=True)
+
+
 def main():
+    stop_during_hello()
     servers = []
     try:
         r1 = Server('listen'); servers.append(r1)

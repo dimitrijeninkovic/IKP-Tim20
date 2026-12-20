@@ -13,6 +13,7 @@ struct Pending
     ClientContext* client;
     uint64_t session;
     uint64_t deadline;
+    uint64_t registration = 0;
     Pending* next = nullptr;
 };
 
