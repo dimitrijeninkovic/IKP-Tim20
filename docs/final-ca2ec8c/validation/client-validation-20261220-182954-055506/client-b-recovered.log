@@ -1,0 +1,51 @@
+Service 5 registered.
+Commands:
+  <message>
+  async <message>
+  batch sync <count> <size>
+  batch async <count> <size>
+  delay <milliseconds>
+  api boundaries
+  queue reset
+  queue stats
+  stats
+  reset
+  exit
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 100
+Invalid payloads: 0
+Order errors: 0
+
+--- BATCH RESULTS ---
+Mode: ASYNC
+Requested: 100
+Accepted: 100
+Confirmed: 100
+Failed: 0
+Connection lost: 0
+Outstanding: 0
+Rejected: 0
+Queue full retries: 0
+Submission time: 0.1043 ms
+Total time: 26.575 ms
+Payload size: 64 bytes
+Average SendData: 0.000943 ms
+Maximum SendData: 0.034 ms
+Messages/sec: 3762.94
+Throughput: 0.229671 MiB/s
+Confirmation latency samples: 100
+Average confirmation latency: 15.6384 ms
+P95 confirmation latency: 26.3552 ms
+Maximum confirmation latency: 26.4711 ms
+Not submitted: 0
+BATCH PASSED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 100
+Invalid payloads: 0
+Order errors: 0
+Disconnected.

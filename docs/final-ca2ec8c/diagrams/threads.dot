@@ -1,0 +1,25 @@
+digraph G {
+graph [rankdir=TB,bgcolor="white",nodesep=.32,ranksep=.45,pad=.10,fontname="Liberation Sans"];
+node [shape=box,style=rounded,fontname="Liberation Sans",fontsize=12,margin=".14,.10"];
+edge [fontname="Liberation Sans",fontsize=10,arrowsize=.65];
+subgraph clusterClient {
+label="Klijentski proces"; color="#555555";
+App [label="Aplikaciona nit\nSendData, registracija"];
+Recv [label="TClientRecv\nDELIVER, ACK, peer status"];
+Async [label="TAsyncSend\nred + slanje"];
+Q [label="CircularQueue + AsyncPending\ng_asyncLock",shape=box];
+App -> Q [label="ASYNC"]; Q -> Async [label="dequeue"];
+App -> Recv [label="SYNC čekanje rezultata",dir=back,style=dashed];
+Recv -> Q [label="ACK / greška",style=dashed];
+}
+subgraph clusterServer {
+label="Replikator"; color="#555555";
+Main [label="main\nrokovi i gašenje"];
+Accept [label="TAccept\nprihvat lokalnih klijenata"];
+Handler [label="TClientHandler\npo lokalnoj vezi"];
+Peer [label="TPeerRecv\nprijem, heartbeat, reconnect"];
+Registry [label="HashMap + PendingTable\nregistryLock",shape=box];
+Main -> Accept; Main -> Peer; Accept -> Handler;
+Handler -> Registry [dir=both]; Peer -> Registry [dir=both]; Main -> Registry [style=dashed,label="istek"];
+}
+}

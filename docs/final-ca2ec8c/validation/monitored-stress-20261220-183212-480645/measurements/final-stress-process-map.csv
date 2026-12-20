@@ -1,0 +1,5 @@
+"Name","ProcessId","CommandLine"
+"Replikator.exe","11964","C:\Users\mitar\source\repos\IKP-Tim20\x64\Release\Replikator.exe 63181 listen"
+"Replikator.exe","12716","C:\Users\mitar\source\repos\IKP-Tim20\x64\Release\Replikator.exe 63182 connect 127.0.0.1"
+"ClientLibTests.exe","1808","C:\Users\mitar\source\repos\IKP-Tim20\x64\Release\ClientLibTests.exe 63181"
+"ClientLibTests.exe","7148","C:\Users\mitar\source\repos\IKP-Tim20\x64\Release\ClientLibTests.exe 63182"

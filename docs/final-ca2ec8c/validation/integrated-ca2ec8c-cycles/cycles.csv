@@ -1,0 +1,15 @@
+phase,role,handles,threads,private_bytes,established,listeners
+warm,R1,69,6,1003520,1,2
+warm,R2,71,7,1060864,1,1
+cycle1,R1,69,6,1024000,1,2
+cycle1,R2,71,7,1077248,1,1
+cycle2,R1,69,6,1024000,1,2
+cycle2,R2,71,7,1077248,1,1
+cycle3,R1,69,6,1024000,1,2
+cycle3,R2,71,7,1077248,1,1
+cycle4,R1,69,6,1024000,1,2
+cycle4,R2,71,7,1077248,1,1
+cycle5,R1,69,6,1024000,1,2
+cycle5,R2,71,7,1077248,1,1
+duplex,R1,69,6,1044480,1,2
+duplex,R2,71,7,1097728,1,1
