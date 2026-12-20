@@ -145,7 +145,8 @@ bool TcpSendAllUntil(SOCKET s, const void* data, int size,
     return true;
 }
 
-bool TcpRecvAll(SOCKET s, void* data, int size)
+bool TcpRecvAll(SOCKET s, void* data, int size,
+    std::uint64_t deadline, unsigned idleTimeoutMs)
 {
     if (s == INVALID_SOCKET || size < 0 ||
         (size > 0 && data == nullptr))
@@ -156,11 +157,36 @@ bool TcpRecvAll(SOCKET s, void* data, int size)
 
     while (received < size)
     {
+        if (deadline)
+        {
+            const auto now = GetTickCount64();
+            if (now >= deadline)
+                return false;
+            auto remaining = deadline - now;
+            if (idleTimeoutMs && remaining > idleTimeoutMs)
+                remaining = idleTimeoutMs;
+
+            // There is only one reader per socket. A readable socket can
+            // return available bytes, EOF or an error without waiting for
+            // the rest of the requested bytes.
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(s, &readable);
+            timeval wait{};
+            wait.tv_sec = static_cast<long>(remaining / 1000);
+            wait.tv_usec = static_cast<long>(remaining % 1000) * 1000;
+            if (select(0, &readable, nullptr, nullptr, &wait) <= 0 ||
+                GetTickCount64() >= deadline)
+                return false;
+        }
+
         int result = recv(s, buffer + received,
             size - received, 0);
 
         if (result == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
         {
+            if (deadline)
+                continue;
             // Klijent koristi neblokirajuci soket, ali prijem ostaje
             // blokirajuci po semantici. Periodicno proveri i shutdown.
             fd_set readable;
@@ -180,5 +206,5 @@ bool TcpRecvAll(SOCKET s, void* data, int size)
         received += result;
     }
 
-    return true;
+    return !deadline || GetTickCount64() < deadline;
 }

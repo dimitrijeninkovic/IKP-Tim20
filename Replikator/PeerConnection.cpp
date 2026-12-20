@@ -226,7 +226,11 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
 
     while (IsRunning(peer))
     {
-        ULONGLONG now = GetTickCount64();
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG deadline = lastPong + PEER_TIMEOUT_MS;
+
+        if (now >= deadline)
+            break;
 
         if (now - lastPing >= HEARTBEAT_MS)
         {
@@ -243,19 +247,16 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             lastPing = now;
         }
 
-        if (now - lastPong >= PEER_TIMEOUT_MS)
-        {
-            std::printf(
-                "[PEER] Heartbeat timeout.\n");
-            break;
-        }
-
         fd_set readSet;
         FD_ZERO(&readSet);
         FD_SET(s, &readSet);
 
+        const auto beforeWait = GetTickCount64();
+        if (beforeWait >= deadline)
+            break;
+        const auto remaining = deadline - beforeWait;
         timeval timeout{};
-        timeout.tv_usec = 200000;
+        timeout.tv_usec = static_cast<long>(remaining < 200 ? remaining : 200) * 1000;
 
         int ready = select(
             0, &readSet, nullptr, nullptr, &timeout);
@@ -268,8 +269,15 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
 
         ProtocolMessage message{};
 
-        if (!ProtocolRecv(s, &message))
+        if (!ProtocolRecvUntil(s, &message, deadline, IO_TIMEOUT_MS))
             break;
+
+        const ULONGLONG received = GetTickCount64();
+        if (received >= deadline)
+        {
+            ProtocolFree(&message);
+            break;
+        }
 
         bool valid = true;
 
@@ -286,7 +294,6 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             }
             else if (message.status == 1)
             {
-                ULONGLONG received = GetTickCount64();
                 for (auto& ping : pending)
                 {
                     if (ping.active && ping.id == message.requestId &&
@@ -319,8 +326,10 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             break;
     }
 
-    EnterCriticalSection(&peer->sendLock);
+    if (IsRunning(peer) && GetTickCount64() - lastPong >= PEER_TIMEOUT_MS)
+        std::printf("[PEER] Heartbeat timeout.\n");
 
+    EnterCriticalSection(&peer->sendLock);
     peer->peerSocket = INVALID_SOCKET;
     shutdown(s, SD_BOTH);
     closesocket(s);

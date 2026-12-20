@@ -88,12 +88,18 @@ bool ProtocolSendUntil(SOCKET s, const ProtocolMessage& message,
 
 bool ProtocolRecv(SOCKET s, ProtocolMessage* message)
 {
+    return ProtocolRecvUntil(s, message, 0, 0);
+}
+
+bool ProtocolRecvUntil(SOCKET s, ProtocolMessage* message,
+    std::uint64_t deadline, unsigned idleTimeoutMs)
+{
     if (message == nullptr)
         return false;
 
     unsigned char header[18]{};
 
-    if (!TcpRecvAll(s, header, sizeof(std::uint32_t)))
+    if (!TcpRecvAll(s, header, sizeof(std::uint32_t), deadline, idleTimeoutMs))
         return false;
 
     std::uint32_t bodySize = Read32(header);
@@ -102,7 +108,7 @@ bool ProtocolRecv(SOCKET s, ProtocolMessage* message)
         bodySize > HEADER_BODY_SIZE + MAX_PROTOCOL_DATA_SIZE)
         return false;
 
-    if (!TcpRecvAll(s, header + 4, HEADER_BODY_SIZE))
+    if (!TcpRecvAll(s, header + 4, HEADER_BODY_SIZE, deadline, idleTimeoutMs))
         return false;
 
     std::uint32_t dataSize = Read32(header + 13);
@@ -134,7 +140,7 @@ bool ProtocolRecv(SOCKET s, ProtocolMessage* message)
             return false;
 
         if (!TcpRecvAll(s, received.data,
-            static_cast<int>(dataSize)))
+            static_cast<int>(dataSize), deadline, idleTimeoutMs))
         {
             std::free(received.data);
             return false;

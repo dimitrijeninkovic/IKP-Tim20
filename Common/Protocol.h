@@ -36,4 +36,7 @@ bool ProtocolSend(SOCKET s, const ProtocolMessage& message);
 bool ProtocolSendUntil(SOCKET s, const ProtocolMessage& message,
     std::uint64_t deadline);
 bool ProtocolRecv(SOCKET s, ProtocolMessage* message);
+// A single absolute deadline applies to the prefix, header and payload.
+bool ProtocolRecvUntil(SOCKET s, ProtocolMessage* message,
+    std::uint64_t deadline, unsigned idleTimeoutMs);
 void ProtocolFree(ProtocolMessage* message);
