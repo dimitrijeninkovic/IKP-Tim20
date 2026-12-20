@@ -120,7 +120,7 @@ struct AsyncQueueResizeEvent
 
     std::uint64_t queuedBytes;
 
-    int type; // 0 = pocetno stanje, 1 = rast, 2 = smanjenje kapaciteta.
+    int type; // 0 = pocetno stanje, 1 = rast, -1 = smanjenje kapaciteta.
 };
 
 // Pocetak novog intervala merenja: resetuje statistiku i listu dogadjaja,
