@@ -1,0 +1,9 @@
+digraph G {
+graph [rankdir=TB,bgcolor="white",nodesep=.35,ranksep=.62,pad=.12,fontname="Liberation Sans",fontsize=12,newrank=true];
+node [shape=box,style="rounded",fontname="Liberation Sans",fontsize=12,margin=".15,.12"];
+edge [fontname="Liberation Sans",fontsize=10,arrowsize=.7];
+subgraph clusterA {label="Strana A"; color="#555555"; {rank=same; P1 [label="Proces A\nserviceId = 5"]; C1 [label="ClientLib\nSYNC / ASYNC\ncallback"]; R1 [label="Replikator R1\nregistar + PendingTable\npeer: listen"];} P1 -> C1 [dir=both,label="API"]; C1 -> R1 [dir=both,label="TCP\n5001"];}
+subgraph clusterB {label="Strana B"; color="#555555"; {rank=same; P2 [label="Proces B\nserviceId = 5"]; C2 [label="ClientLib\nSYNC / ASYNC\ncallback"]; R2 [label="Replikator R2\nregistar + PendingTable\npeer: connect"];} P2 -> C2 [dir=both,label="API"]; C2 -> R2 [dir=both,label="TCP\n5002"];}
+R1 -> R2 [dir=both,label="TCP 6001 / DATA / ACK\nHELLO / HEARTBEAT"];
+P1 -> P2 [style=invis]; C1 -> C2 [style=invis];
+}

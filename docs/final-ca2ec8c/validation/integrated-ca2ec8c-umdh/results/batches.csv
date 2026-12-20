@@ -1,0 +1,17 @@
+phase,sender,mode,count,bytes,confirmed,received,peak,capacity,queued
+warm,A,sync,100,64,100,100,16,16,0
+warm,B,sync,100,64,100,100,16,16,0
+warm,A,async,100,4096,100,100,128,16,0
+warm,B,async,100,4096,100,100,128,16,0
+round1,A,sync,1000,64,1000,1000,16,16,0
+round1,B,sync,1000,64,1000,1000,16,16,0
+round1,A,async,1000,4096,1000,1000,1024,16,0
+round1,B,async,1000,4096,1000,1000,1024,16,0
+round2,A,sync,1000,64,1000,1000,16,16,0
+round2,B,sync,1000,64,1000,1000,16,16,0
+round2,A,async,1000,4096,1000,1000,1024,16,0
+round2,B,async,1000,4096,1000,1000,1024,16,0
+round3,A,sync,1000,64,1000,1000,16,16,0
+round3,B,sync,1000,64,1000,1000,16,16,0
+round3,A,async,1000,4096,1000,1000,1024,16,0
+round3,B,async,1000,4096,1000,1000,1024,16,0

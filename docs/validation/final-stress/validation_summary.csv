@@ -1,0 +1,7 @@
+test,result,duration_s,detail
+startup_and_registration,PASS,5.328,"registered service 5 on both peers; ports 52114, 52115"
+benchmark_sync_64,PASS,3.938,10000/10000 confirmed and verified; 0.275244 MiB/s; 10000/10000 confirmed and verified; 0.364964 MiB/s
+benchmark_async_64,PASS,6.313,10000/10000 confirmed and verified; 0.202472 MiB/s; 10000/10000 confirmed and verified; 0.188269 MiB/s
+benchmark_sync_65536,PASS,10.0,10000/10000 confirmed and verified; 123.05 MiB/s; 10000/10000 confirmed and verified; 127.633 MiB/s
+benchmark_async_65536,PASS,14.86,10000/10000 confirmed and verified; 91.8876 MiB/s; 10000/10000 confirmed and verified; 78.6285 MiB/s
+dynamic_queue_stress,PASS,15.656,"1000/1000 confirmed and verified; 0.00391208 MiB/s; capacity 16->1024->16; grow=6, shrink=6"

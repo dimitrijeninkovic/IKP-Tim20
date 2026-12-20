@@ -31,6 +31,10 @@ struct ClientContext
 {
     volatile LONG refs = 1;
     ClientContext* registryNext = nullptr;
+    uint64_t registration = 0;
+    // Only TPeerRecv builds and walks this pinned snapshot.
+    ClientContext* notifyNext = nullptr;
+    uint64_t notifyRegistration = 0;
     SOCKET socket = INVALID_SOCKET;
     HANDLE thread = nullptr;
     CRITICAL_SECTION sendLock{};       // CS_clientSend
@@ -52,8 +56,8 @@ struct ReplikatorServer
     HashMap registry{};
     CRITICAL_SECTION registryLock{};   // CS_registry
 
+    // Owned by TAccept until StopServer joins it. Handlers only set finished.
     ClientContext* clients = nullptr;
-    CRITICAL_SECTION clientsLock{};
 
     volatile LONG running = 0;
 };
@@ -84,7 +88,24 @@ static int WaitReadable(SOCKET s, int timeoutMs)
     return ready > 0 ? 1 : 0;
 }
 
-// Salje ACK ili ERROR klijentu; ceo frame se salje pod CS_clientSend.
+// Pinning keeps the socket alive. Recheck the registration under the send
+// lock as well: the same socket may have been unregistered and reused.
+static bool SendClientFrame(ClientContext* client, const ProtocolMessage& message,
+                            uint64_t registration = 0)
+{
+    EnterCriticalSection(&client->sendLock);
+    bool success = !registration || (client->registration == registration &&
+                                     client->registeredId == message.serviceId);
+    if (success && !ProtocolSend(client->socket, message))
+    {
+        shutdown(client->socket, SD_BOTH);
+        success = false;
+    }
+    LeaveCriticalSection(&client->sendLock);
+    return success;
+}
+
+// Salje ACK, ERROR ili obavestenje o stanju peer veze.
 static bool SendResult(
     ClientContext* client,
     MessageType type,
@@ -98,12 +119,7 @@ static bool SendResult(
     response.requestId = requestId;
     response.status = status;
 
-    EnterCriticalSection(&client->sendLock);
-    bool success = ProtocolSend(client->socket, response);
-    if (!success) shutdown(client->socket, SD_BOTH);
-    LeaveCriticalSection(&client->sendLock);
-
-    return success;
+    return SendClientFrame(client, response);
 }
 
 static constexpr uint8_t TIMEOUT_STATUS = 6;
@@ -156,7 +172,7 @@ static void Finish(ReplikatorServer* server, Pending* list, uint8_t status,
         if (item->direction == Direction::ToPeer)
         {
             if (!clientGone)
-                SendResult(item->client, reply.type, reply.serviceId, reply.requestId, status);
+                SendClientFrame(item->client, reply, item->registration);
         }
         else if (!peerGone)
             PeerSend(server->peer, reply, item->session);
@@ -165,13 +181,42 @@ static void Finish(ReplikatorServer* server, Pending* list, uint8_t status,
     }
 }
 
+static bool SendPeerState(ClientContext* client, bool connected)
+{
+    return SendResult(client, connected ? MessageType::PEER_UP : MessageType::PEER_DOWN,
+        client->registeredId, 0, connected ? REPL_STATUS_OK : CONNECTION_LOST);
+}
+
+// TPeerRecv serializes transitions. Never hold registryLock during socket I/O.
 void OnPeerState(ReplikatorServer* server, uint64_t session)
 {
     EnterCriticalSection(&server->registryLock);
     auto old = server->session;
+    if (old == session)
+    {
+        LeaveCriticalSection(&server->registryLock);
+        return;
+    }
     server->session = session;
+    auto snapshot = server->registered;
+    for (auto c = snapshot; c; c = c->registryNext)
+    {
+        InterlockedIncrement(&c->refs);
+        c->notifyNext = c->registryNext;
+        c->notifyRegistration = c->registration;
+    }
     Pending* lost = old ? PinBatch(server->pending.Extract(nullptr, old, 0)) : nullptr;
     LeaveCriticalSection(&server->registryLock);
+    while (snapshot)
+    {
+        auto c = snapshot;
+        snapshot = c->notifyNext;
+        EnterCriticalSection(&c->sendLock);
+        if (c->registeredId && c->registration == c->notifyRegistration)
+            SendPeerState(c, session != 0);
+        LeaveCriticalSection(&c->sendLock);
+        ReleaseClient(c);
+    }
     Finish(server, lost, CONNECTION_LOST, false, true);
 }
 
@@ -212,6 +257,7 @@ static void Forward(ReplikatorServer* server, ClientContext* sender,
     EnterCriticalSection(&server->registryLock);
     auto client = Lookup(server, m.serviceId);
     auto session = server->session;
+    const auto registration = client ? client->registration : 0;
     uint8_t error = 0;
     ProtocolMessage outgoing = m;
     if (sender && client != sender) error = REPL_STATUS_NOT_REGISTERED;
@@ -227,7 +273,8 @@ static void Forward(ReplikatorServer* server, ClientContext* sender,
     {
         outgoing.requestId = server->pending.AllocateId(direction, m.serviceId, m.requestId);
         if (!server->pending.Insert({direction, m.serviceId, m.requestId,
-                outgoing.requestId, client, session, GetTickCount64() + REQUEST_TIMEOUT_MS}))
+                outgoing.requestId, client, session, GetTickCount64() + REQUEST_TIMEOUT_MS,
+                registration}))
             error = INTERNAL_ERROR;
         else InterlockedIncrement(&client->refs);
     }
@@ -265,10 +312,7 @@ static void Forward(ReplikatorServer* server, ClientContext* sender,
     else
     {
         outgoing.type = MessageType::DELIVER;
-        EnterCriticalSection(&client->sendLock);
-        if (!ProtocolSend(client->socket, outgoing))
-            shutdown(client->socket, SD_BOTH);
-        LeaveCriticalSection(&client->sendLock);
+        SendClientFrame(client, outgoing, registration);
     }
     ReleaseClient(client);
 }
@@ -298,12 +342,18 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
             id, message.requestId, REPL_STATUS_ALREADY_REGISTERED);
     }
 
+    // Hold the recursive send lock from publication through ACK + initial
+    // state. A transition either precedes the snapshot or follows both frames.
+    EnterCriticalSection(&client->sendLock);
     EnterCriticalSection(&server->registryLock);
+    bool connected = server->session != 0;
     SOCKET existing = INVALID_SOCKET;
     bool duplicate = HashMapFind(&server->registry, id, &existing);
     bool inserted = !duplicate && HashMapInsert(&server->registry, id, client->socket);
     if (inserted)
     {
+        client->registeredId = id;
+        ++client->registration;
         client->registryNext = server->registered;
         server->registered = client;
     }
@@ -311,6 +361,7 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
 
     if (!inserted)
     {
+        LeaveCriticalSection(&client->sendLock);
         std::printf("[REG] Odbijena registracija ID %d (%s).\n", id,
             duplicate ? "vec postoji" : "alokacija nije uspela");
         // No dedicated out-of-memory status exists in the current protocol.
@@ -319,11 +370,12 @@ static bool HandleRegister(ClientContext* client, const ProtocolMessage& message
                                             : INTERNAL_ERROR);
     }
 
-    client->registeredId = id;
     std::printf("[REG] Registrovan servis ID %d.\n", id);
 
-    return SendResult(client, MessageType::ACK,
-        id, message.requestId, REPL_STATUS_OK);
+    bool ok = SendResult(client, MessageType::ACK, id, message.requestId, REPL_STATUS_OK)
+        && SendPeerState(client, connected);
+    LeaveCriticalSection(&client->sendLock);
+    return ok;
 }
 
 // Uklanja registraciju ove veze iz hash mape (ako postoji).
@@ -334,6 +386,7 @@ static void RemoveRegistration(ClientContext* client)
 
     ReplikatorServer* server = client->server;
     SOCKET found = INVALID_SOCKET;
+    EnterCriticalSection(&client->sendLock);
 
     EnterCriticalSection(&server->registryLock);
 
@@ -348,10 +401,12 @@ static void RemoveRegistration(ClientContext* client)
     if (*link) *link = client->registryNext;
     auto lost = PinBatch(server->pending.Extract(client, 0, 0));
     LeaveCriticalSection(&server->registryLock);
-    Finish(server, lost, SERVICE_DISCONNECTED, true);
+
 
     std::printf("[REG] Odjavljen servis ID %d.\n", client->registeredId);
     client->registeredId = 0;
+    LeaveCriticalSection(&client->sendLock);
+    Finish(server, lost, SERVICE_DISCONNECTED, true);
 }
 
 // Obrada UNREGISTER poruke.
@@ -449,8 +504,6 @@ static void DestroyClient(ClientContext* client)
 // Uklanja iz liste veze cije su niti zavrsile rad.
 static void ReapFinishedClients(ReplikatorServer* server)
 {
-    EnterCriticalSection(&server->clientsLock);
-
     ClientContext** current = &server->clients;
 
     while (*current != nullptr)
@@ -467,8 +520,6 @@ static void ReapFinishedClients(ReplikatorServer* server)
             current = &client->next;
         }
     }
-
-    LeaveCriticalSection(&server->clientsLock);
 }
 
 // TAccept - prihvata lokalne procese i za svaki pokrece TClientHandler.
@@ -528,10 +579,8 @@ static DWORD WINAPI TAccept(LPVOID param)
             continue;
         }
 
-        EnterCriticalSection(&server->clientsLock);
         client->next = server->clients;
         server->clients = client;
-        LeaveCriticalSection(&server->clientsLock);
 
         std::printf("[CLIENT] Nova lokalna veza.\n");
     }
@@ -551,18 +600,17 @@ static void StopServer(ReplikatorServer* server)
         server->acceptThread = nullptr;
     }
 
-    EnterCriticalSection(&server->clientsLock);
-
-    while (server->clients != nullptr)
-    {
-        ClientContext* client = server->clients;
-        server->clients = client->next;
-
+    // TAccept has exited. Wake every handler before waiting for any of them.
+    ClientContext* clients = server->clients;
+    server->clients = nullptr;
+    for (auto client = clients; client; client = client->next)
         shutdown(client->socket, SD_BOTH);
+    while (clients)
+    {
+        ClientContext* client = clients;
+        clients = client->next;
         DestroyClient(client);
     }
-
-    LeaveCriticalSection(&server->clientsLock);
 
     if (server->listener != INVALID_SOCKET)
     {
@@ -678,7 +726,6 @@ int main(int argc, char* argv[])
     }
 
     InitializeCriticalSection(&server.registryLock);
-    InitializeCriticalSection(&server.clientsLock);
 
     server.listener = TcpListen(static_cast<std::uint16_t>(port));
 
@@ -686,7 +733,6 @@ int main(int argc, char* argv[])
     {
         std::printf("Port %lu nije dostupan.\n", port);
 
-        DeleteCriticalSection(&server.clientsLock);
         DeleteCriticalSection(&server.registryLock);
         HashMapDestroy(&server.registry);
         TcpCleanup();
@@ -705,7 +751,6 @@ int main(int argc, char* argv[])
         std::printf("Pokretanje peer veze nije uspelo.\n");
 
         closesocket(server.listener);
-        DeleteCriticalSection(&server.clientsLock);
         DeleteCriticalSection(&server.registryLock);
         HashMapDestroy(&server.registry);
         TcpCleanup();
@@ -724,7 +769,6 @@ int main(int argc, char* argv[])
 
         if (peerEnabled) PeerStop(&peer);
         closesocket(server.listener);
-        DeleteCriticalSection(&server.clientsLock);
         DeleteCriticalSection(&server.registryLock);
         HashMapDestroy(&server.registry);
         TcpCleanup();
@@ -747,7 +791,6 @@ int main(int argc, char* argv[])
     StopServer(&server);
     if (peerEnabled) PeerStop(&peer);
 
-    DeleteCriticalSection(&server.clientsLock);
     DeleteCriticalSection(&server.registryLock);
     HashMapDestroy(&server.registry);
     TcpCleanup();

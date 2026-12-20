@@ -13,17 +13,14 @@ static bool IsRunning(PeerConnection* peer)
         &peer->running, 0, 0) != 0;
 }
 
-static void SetTimeouts(SOCKET s)
+static bool SetTimeouts(SOCKET s)
 {
     DWORD timeout = IO_TIMEOUT_MS;
 
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
-        reinterpret_cast<const char*>(&timeout),
-        sizeof(timeout));
-
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO,
-        reinterpret_cast<const char*>(&timeout),
-        sizeof(timeout));
+    return setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
+               reinterpret_cast<const char*>(&timeout), sizeof(timeout)) == 0 &&
+           setsockopt(s, SOL_SOCKET, SO_SNDTIMEO,
+               reinterpret_cast<const char*>(&timeout), sizeof(timeout)) == 0;
 }
 
 static void RetryDelay(PeerConnection* peer)
@@ -114,7 +111,6 @@ static SOCKET ConnectLimited(
         return INVALID_SOCKET;
     }
 
-    SetTimeouts(s);
     return s;
 }
 
@@ -186,13 +182,35 @@ bool PeerSend(
     return success;
 }
 
-static void PeerSession(PeerConnection* peer, SOCKET s)
+// Only TPeerRecv closes the socket. PeerStop can interrupt the blocking
+// handshake, while PeerSend can only see a fully negotiated session.
+static bool OpenSession(PeerConnection* peer, SOCKET s)
 {
     EnterCriticalSection(&peer->sendLock);
-    peer->peerSocket = s;
-    ++peer->generation;
+    if (!IsRunning(peer))
+    {
+        LeaveCriticalSection(&peer->sendLock);
+        return false;
+    }
+    peer->handshakeSocket = s;
     LeaveCriticalSection(&peer->sendLock);
 
+    bool ready = SetTimeouts(s) && PeerHandshake(s, peer->connector);
+
+    EnterCriticalSection(&peer->sendLock);
+    peer->handshakeSocket = INVALID_SOCKET;
+    ready = ready && IsRunning(peer);
+    if (ready)
+    {
+        peer->peerSocket = s;
+        ++peer->generation;
+    }
+    LeaveCriticalSection(&peer->sendLock);
+    return ready;
+}
+
+static void PeerSession(PeerConnection* peer, SOCKET s)
+{
     OnPeerState(peer->server, peer->generation);
     std::printf("[PEER] Veza uspostavljena.\n");
 
@@ -208,7 +226,11 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
 
     while (IsRunning(peer))
     {
-        ULONGLONG now = GetTickCount64();
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG deadline = lastPong + PEER_TIMEOUT_MS;
+
+        if (now >= deadline)
+            break;
 
         if (now - lastPing >= HEARTBEAT_MS)
         {
@@ -225,19 +247,16 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             lastPing = now;
         }
 
-        if (now - lastPong >= PEER_TIMEOUT_MS)
-        {
-            std::printf(
-                "[PEER] Heartbeat timeout.\n");
-            break;
-        }
-
         fd_set readSet;
         FD_ZERO(&readSet);
         FD_SET(s, &readSet);
 
+        const auto beforeWait = GetTickCount64();
+        if (beforeWait >= deadline)
+            break;
+        const auto remaining = deadline - beforeWait;
         timeval timeout{};
-        timeout.tv_usec = 200000;
+        timeout.tv_usec = static_cast<long>(remaining < 200 ? remaining : 200) * 1000;
 
         int ready = select(
             0, &readSet, nullptr, nullptr, &timeout);
@@ -250,8 +269,15 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
 
         ProtocolMessage message{};
 
-        if (!ProtocolRecv(s, &message))
+        if (!ProtocolRecvUntil(s, &message, deadline, IO_TIMEOUT_MS))
             break;
+
+        const ULONGLONG received = GetTickCount64();
+        if (received >= deadline)
+        {
+            ProtocolFree(&message);
+            break;
+        }
 
         bool valid = true;
 
@@ -268,7 +294,6 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             }
             else if (message.status == 1)
             {
-                ULONGLONG received = GetTickCount64();
                 for (auto& ping : pending)
                 {
                     if (ping.active && ping.id == message.requestId &&
@@ -301,8 +326,10 @@ static void PeerSession(PeerConnection* peer, SOCKET s)
             break;
     }
 
-    EnterCriticalSection(&peer->sendLock);
+    if (IsRunning(peer) && GetTickCount64() - lastPong >= PEER_TIMEOUT_MS)
+        std::printf("[PEER] Heartbeat timeout.\n");
 
+    EnterCriticalSection(&peer->sendLock);
     peer->peerSocket = INVALID_SOCKET;
     shutdown(s, SD_BOTH);
     closesocket(s);
@@ -357,20 +384,13 @@ static DWORD WINAPI TPeerRecv(LPVOID param)
 
             if (s == INVALID_SOCKET)
                 continue;
-
-            SetTimeouts(s);
         }
 
-        if (!IsRunning(peer))
+        if (!OpenSession(peer, s))
         {
             closesocket(s);
-            break;
-        }
-
-        if (!PeerHandshake(s, peer->connector))
-        {
+            if (!IsRunning(peer)) break;
             std::printf("[PEER] HELLO neuspesan.\n");
-            closesocket(s);
 
             if (peer->connector)
                 RetryDelay(peer);
@@ -445,24 +465,22 @@ bool PeerStart(
 
 void PeerStop(PeerConnection* peer)
 {
-    if (peer == nullptr)
+    if (peer == nullptr || peer->thread == nullptr)
         return;
 
+    EnterCriticalSection(&peer->sendLock);
     InterlockedExchange(&peer->running, 0);
 
-    EnterCriticalSection(&peer->sendLock);
-
+    if (peer->handshakeSocket != INVALID_SOCKET)
+        shutdown(peer->handshakeSocket, SD_BOTH);
     if (peer->peerSocket != INVALID_SOCKET)
         shutdown(peer->peerSocket, SD_BOTH);
 
     LeaveCriticalSection(&peer->sendLock);
 
-    if (peer->thread != nullptr)
-    {
-        WaitForSingleObject(peer->thread, INFINITE);
-        CloseHandle(peer->thread);
-        peer->thread = nullptr;
-    }
+    WaitForSingleObject(peer->thread, INFINITE);
+    CloseHandle(peer->thread);
+    peer->thread = nullptr;
 
     if (peer->listenSocket != INVALID_SOCKET)
     {

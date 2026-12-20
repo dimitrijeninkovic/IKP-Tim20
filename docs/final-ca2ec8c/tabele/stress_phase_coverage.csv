@@ -1,0 +1,6 @@
+phase,duration_s,samples_inside,full_intervals,complete_process_intervals,complete_system_intervals,complete_thread_snapshot_intervals,complete_thread_rate_intervals,fully_covered_intervals,monitor_covers_phase
+benchmark_sync_64,7.344,6,5,5,5,5,5,5,1
+benchmark_async_64,9.984,8,7,7,7,7,7,7,1
+benchmark_sync_65536,13.672,11,10,10,10,10,10,10,1
+benchmark_async_65536,19.718,16,15,15,15,15,15,15,1
+dynamic_queue_stress,16.094,13,12,12,12,12,12,12,1

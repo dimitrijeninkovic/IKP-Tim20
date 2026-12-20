@@ -1,0 +1,94 @@
+Service 5 registered.
+Commands:
+  <message>
+  async <message>
+  batch sync <count> <size>
+  batch async <count> <size>
+  delay <milliseconds>
+  api boundaries
+  queue reset
+  queue stats
+  stats
+  reset
+  exit
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 10000
+Invalid payloads: 0
+Order errors: 0
+Receive delay: 5 ms
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 1000
+Invalid payloads: 0
+Order errors: 0
+Receive delay: 0 ms
+Disconnected.

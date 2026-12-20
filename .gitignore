@@ -18,6 +18,8 @@
 mono_crash.*
 
 # Build results
+/x64/Umdh/
+/validation-raw/
 [Dd]ebug/
 [Dd]ebugPublic/
 [Rr]elease/
@@ -424,3 +426,9 @@ FodyWeavers.xsd
 
 # Official VS Code C# Dev Kit Extension exclusion
 #*.lscache
+
+# Local benchmark and monitoring outputs
+/measurements/
+/replication_benchmarks.csv
+/replication_latency.csv
+/queue_resize_events.csv

@@ -1,6 +1,7 @@
 
 #include "pch.h"
 #include "TcpSocket.h"
+#include <Windows.h>
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -95,7 +96,57 @@ bool TcpSendAll(SOCKET s, const void* data, int size)
     return true;
 }
 
-bool TcpRecvAll(SOCKET s, void* data, int size)
+// FIONBIO mora biti ukljucen pre poziva. select ceka samo preostalo vreme.
+bool TcpSendAllUntil(SOCKET s, const void* data, int size,
+    std::uint64_t deadline)
+{
+    if (s == INVALID_SOCKET || size < 0 ||
+        (size > 0 && data == nullptr))
+        return false;
+
+    const char* buffer = static_cast<const char*>(data);
+    int sent = 0;
+
+    while (sent < size)
+    {
+        std::uint64_t now = GetTickCount64();
+        if (now >= deadline)
+            return false;
+
+        int result = send(s, buffer + sent, size - sent, 0);
+        if (result > 0)
+        {
+            sent += result;
+            continue;
+        }
+
+        if (result == 0 || WSAGetLastError() != WSAEWOULDBLOCK)
+            return false;
+
+        now = GetTickCount64();
+        if (now >= deadline)
+            return false;
+
+        std::uint64_t remaining = deadline - now;
+        // Kratak interval dozvoljava proveru stanja posle shutdown-a.
+        if (remaining > 100)
+            remaining = 100;
+
+        fd_set writable;
+        FD_ZERO(&writable);
+        FD_SET(s, &writable);
+        timeval wait{};
+        wait.tv_usec = static_cast<long>(remaining * 1000);
+
+        if (select(0, nullptr, &writable, nullptr, &wait) == SOCKET_ERROR)
+            return false;
+    }
+
+    return true;
+}
+
+bool TcpRecvAll(SOCKET s, void* data, int size,
+    std::uint64_t deadline, unsigned idleTimeoutMs)
 {
     if (s == INVALID_SOCKET || size < 0 ||
         (size > 0 && data == nullptr))
@@ -106,8 +157,48 @@ bool TcpRecvAll(SOCKET s, void* data, int size)
 
     while (received < size)
     {
+        if (deadline)
+        {
+            const auto now = GetTickCount64();
+            if (now >= deadline)
+                return false;
+            auto remaining = deadline - now;
+            if (idleTimeoutMs && remaining > idleTimeoutMs)
+                remaining = idleTimeoutMs;
+
+            // There is only one reader per socket. A readable socket can
+            // return available bytes, EOF or an error without waiting for
+            // the rest of the requested bytes.
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(s, &readable);
+            timeval wait{};
+            wait.tv_sec = static_cast<long>(remaining / 1000);
+            wait.tv_usec = static_cast<long>(remaining % 1000) * 1000;
+            if (select(0, &readable, nullptr, nullptr, &wait) <= 0 ||
+                GetTickCount64() >= deadline)
+                return false;
+        }
+
         int result = recv(s, buffer + received,
             size - received, 0);
+
+        if (result == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+        {
+            if (deadline)
+                continue;
+            // Klijent koristi neblokirajuci soket, ali prijem ostaje
+            // blokirajuci po semantici. Periodicno proveri i shutdown.
+            fd_set readable;
+            FD_ZERO(&readable);
+            FD_SET(s, &readable);
+            timeval wait{};
+            wait.tv_usec = 100000;
+            if (select(0, &readable, nullptr, nullptr, &wait) == SOCKET_ERROR)
+                return false;
+
+            continue;
+        }
 
         if (result <= 0)
             return false;
@@ -115,5 +206,5 @@ bool TcpRecvAll(SOCKET s, void* data, int size)
         received += result;
     }
 
-    return true;
+    return !deadline || GetTickCount64() < deadline;
 }

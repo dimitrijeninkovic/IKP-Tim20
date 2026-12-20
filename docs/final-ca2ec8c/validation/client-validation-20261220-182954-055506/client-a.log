@@ -1,0 +1,255 @@
+Service 5 registered.
+Commands:
+  <message>
+  async <message>
+  batch sync <count> <size>
+  batch async <count> <size>
+  delay <milliseconds>
+  api boundaries
+  queue reset
+  queue stats
+  stats
+  reset
+  exit
+API BOUNDARIES PASSED
+
+--- BATCH RESULTS ---
+Mode: SYNC
+Requested: 10000
+Accepted: 10000
+Confirmed: 10000
+Failed: 0
+Rejected: 0
+Queue full retries: 0
+Submission time: 2332.35 ms
+Total time: 2332.36 ms
+Payload size: 64 bytes
+Average SendData: 0.232766 ms
+Maximum SendData: 25.6426 ms
+Messages/sec: 4287.5
+Throughput: 0.261688 MiB/s
+Confirmation latency samples: 10000
+Average confirmation latency: 0.232766 ms
+P95 confirmation latency: 0.3337 ms
+Maximum confirmation latency: 25.6426 ms
+Not submitted: 0
+BATCH PASSED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+
+--- BATCH RESULTS ---
+Mode: ASYNC
+Requested: 10000
+Accepted: 10000
+Confirmed: 10000
+Failed: 0
+Connection lost: 0
+Outstanding: 0
+Rejected: 0
+Queue full retries: 117
+Submission time: 1854.53 ms
+Total time: 3164.37 ms
+Payload size: 64 bytes
+Average SendData: 0.00098093 ms
+Maximum SendData: 0.1132 ms
+Messages/sec: 3160.19
+Throughput: 0.192883 MiB/s
+Confirmation latency samples: 10000
+Average confirmation latency: 1028.47 ms
+P95 confirmation latency: 1418.65 ms
+Maximum confirmation latency: 1447.3 ms
+Not submitted: 0
+BATCH PASSED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+
+--- BATCH RESULTS ---
+Mode: SYNC
+Requested: 10000
+Accepted: 10000
+Confirmed: 10000
+Failed: 0
+Rejected: 0
+Queue full retries: 0
+Submission time: 4362.06 ms
+Total time: 4362.08 ms
+Payload size: 65536 bytes
+Average SendData: 0.433043 ms
+Maximum SendData: 1.5067 ms
+Messages/sec: 2292.48
+Throughput: 143.28 MiB/s
+Confirmation latency samples: 10000
+Average confirmation latency: 0.433043 ms
+P95 confirmation latency: 0.699 ms
+Maximum confirmation latency: 1.5067 ms
+Not submitted: 0
+BATCH PASSED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+
+--- BATCH RESULTS ---
+Mode: ASYNC
+Requested: 10000
+Accepted: 10000
+Confirmed: 10000
+Failed: 0
+Connection lost: 0
+Outstanding: 0
+Rejected: 0
+Queue full retries: 382
+Submission time: 6099.68 ms
+Total time: 6179.74 ms
+Payload size: 65536 bytes
+Average SendData: 0.0330464 ms
+Maximum SendData: 3.525 ms
+Messages/sec: 1618.19
+Throughput: 101.137 MiB/s
+Confirmation latency samples: 10000
+Average confirmation latency: 159.142 ms
+P95 confirmation latency: 392.39 ms
+Maximum confirmation latency: 686.517 ms
+Not submitted: 0
+BATCH PASSED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+Queue statistics reset.
+
+--- BATCH RESULTS ---
+Mode: ASYNC
+Requested: 1000
+Accepted: 1000
+Confirmed: 1000
+Failed: 0
+Connection lost: 0
+Outstanding: 0
+Rejected: 0
+Queue full retries: 0
+Submission time: 0.9839 ms
+Total time: 15987 ms
+Payload size: 64 bytes
+Average SendData: 0.0008634 ms
+Maximum SendData: 0.0518 ms
+Messages/sec: 62.5507
+Throughput: 0.00381779 MiB/s
+Confirmation latency samples: 1000
+Average confirmation latency: 7994.59 ms
+P95 confirmation latency: 15187.3 ms
+Maximum confirmation latency: 15986.1 ms
+Not submitted: 0
+BATCH PASSED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+
+--- QUEUE STATISTICS ---
+Initial capacity: 16
+Current capacity: 16
+Peak capacity: 1024
+Current count: 0
+Peak count: 999
+Current queued bytes: 0
+Peak queued bytes: 63936
+Grow operations: 6
+Shrink operations: 6
+Dropped events: 0
+Results saved to queue_resize_events.csv
+QUEUE STRESS PASSED
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+
+--- BATCH RESULTS ---
+Mode: ASYNC
+Requested: 1000
+Accepted: 1000
+Confirmed: 3
+Failed: 997
+Connection lost: 997
+Outstanding: 0
+Rejected: 0
+Queue full retries: 0
+Submission time: 1.0775 ms
+Total time: 120.233 ms
+Payload size: 64 bytes
+Average SendData: 0.0009672 ms
+Maximum SendData: 0.0548 ms
+Messages/sec: 24.9515
+Throughput: 0.00152292 MiB/s
+Confirmation latency samples: 3
+Average confirmation latency: 60.1848 ms
+P95 confirmation latency: 92.6248 ms
+Maximum confirmation latency: 92.6248 ms
+Not submitted: 0
+Async status 7: 997
+BATCH FAILED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+SendData status: 7
+SendData status: 7
+
+--- BATCH RESULTS ---
+Mode: SYNC
+Requested: 100
+Accepted: 100
+Confirmed: 100
+Failed: 0
+Rejected: 0
+Queue full retries: 0
+Submission time: 25.8984 ms
+Total time: 25.9004 ms
+Payload size: 64 bytes
+Average SendData: 0.258448 ms
+Maximum SendData: 0.5202 ms
+Messages/sec: 3860.94
+Throughput: 0.235653 MiB/s
+Confirmation latency samples: 100
+Average confirmation latency: 0.258448 ms
+P95 confirmation latency: 0.4024 ms
+Maximum confirmation latency: 0.5202 ms
+Not submitted: 0
+BATCH PASSED
+Latency saved to replication_latency.csv
+Results saved to replication_benchmarks.csv
+
+--- RECEIVER STATISTICS ---
+Received: 0
+Invalid payloads: 0
+Order errors: 0
+Receiver statistics reset.
+
+--- RECEIVER STATISTICS ---
+Received: 100
+Invalid payloads: 0
+Order errors: 0
+Disconnected.

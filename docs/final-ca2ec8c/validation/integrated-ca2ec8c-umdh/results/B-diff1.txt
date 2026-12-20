@@ -1,0 +1,37 @@
+// Debug library initialized ...
+7FF730CE0000-7FF730EC1FFF DBGHELP: ClientLibTests - private symbols & lines 
+        C:\Users\mlade\.gemini\antigravity\scratch\IKP_Projekat20\IKP-integrated-ab2885c\x64\Umdh\ClientLibTests.pdb
+7FFF847B0000-7FFF84A1BFFF DBGHELP: ntdll - export symbols
+7FFF830B0000-7FFF8317AFFF DBGHELP: KERNEL32 - export symbols
+7FFF82040000-7FFF82446FFF DBGHELP: KERNELBASE - export symbols
+7FFF83C00000-7FFF83C7FFFF DBGHELP: WS2_32 - export symbols
+7FFF81E20000-7FFF81F6BFFF DBGHELP: ucrtbase - export symbols
+7FFF0D370000-7FFF0D39FFFF DBGHELP: VCRUNTIME140D - export symbols
+7FFEFF4B0000-7FFEFF589FFF DBGHELP: MSVCP140D - export symbols
+7FFF82E30000-7FFF82F47FFF DBGHELP: RPCRT4 - export symbols
+7FFF700F0000-7FFF700FEFFF DBGHELP: VCRUNTIME140_1D - export symbols
+7FFEE84A0000-7FFEE86A3FFF DBGHELP: ucrtbased - export symbols
+7FFF80B30000-7FFF80B9AFFF DBGHELP: mswsock - export symbols
+//                                                                          
+// Each log entry has the following syntax:                                 
+//                                                                          
+// + BYTES_DELTA (NEW_BYTES - OLD_BYTES) NEW_COUNT allocs BackTrace TRACEID 
+// + COUNT_DELTA (NEW_COUNT - OLD_COUNT) BackTrace TRACEID allocations      
+//     ... stack trace ...                                                  
+//                                                                          
+// where:                                                                   
+//                                                                          
+//     BYTES_DELTA - increase in bytes between before and after log         
+//     NEW_BYTES - bytes in after log                                       
+//     OLD_BYTES - bytes in before log                                      
+//     COUNT_DELTA - increase in allocations between before and after log   
+//     NEW_COUNT - number of allocations in after log                       
+//     OLD_COUNT - number of allocations in before log                      
+//     TRACEID - decimal index of the stack trace in the trace database     
+//         (can be used to search for allocation instances in the original  
+//         UMDH logs).                                                      
+//                                                                          
+
+
+
+Total decrease ==      0 requested +      0 overhead =      0

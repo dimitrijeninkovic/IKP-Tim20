@@ -14,6 +14,7 @@ class Server:
             probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
         args = [str(BIN / 'Replikator.exe'), str(port), role]
+        self.port = port
         if role == 'connect':
             args.append('127.0.0.1')
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -59,7 +60,113 @@ def recv(s):
     return typ, seq, status
 
 
+def stop_during_hello():
+    # Each fragment arrives before SO_RCVTIMEO, but a full HELLO would take
+    # longer than Server.stop permits. The connector must interrupt the read.
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 6001))
+        listener.listen()
+        listener.settimeout(5)
+        server = Server('connect')
+        try:
+            with listener.accept()[0] as peer:
+                peer.settimeout(5)
+                assert recv(peer) == (7, 0, 0)
+                reply = struct.pack('!IBiIIB', 14, 7, 0, 0, 0, 1)
+                peer.sendall(reply[:1])
+                done = threading.Event()
+
+                def send_fragments():
+                    for byte in reply[1:]:
+                        if done.wait(.5):
+                            return
+                        try:
+                            peer.sendall(bytes([byte]))
+                        except OSError:
+                            return
+
+                writer = threading.Thread(target=send_fragments)
+                writer.start()
+                try:
+                    server.stop()
+                    assert not server.count('Veza uspostavljena'), ''.join(server.lines)
+                finally:
+                    done.set()
+                    writer.join()
+        finally:
+            server.cleanup()
+    print('PASS: shutdown interrupts partial HELLO without publishing a session', flush=True)
+
+
+def fragmented_heartbeat_timeout():
+    server = Server('listen')
+    try:
+        server.wait('Replikator slusa')
+        with socket.create_connection(('127.0.0.1', 6001), timeout=7) as peer, \
+                socket.create_connection(('127.0.0.1', server.port), timeout=17) as client:
+            frame(peer, 7)
+            assert recv(peer) == (7, 0, 1)
+            server.wait('Veza uspostavljena')
+            client.sendall(struct.pack('!IBiIIB', 14, 1, 5, 1, 0, 0))
+            assert recv(client) == (5, 1, 0)
+            assert recv(client) == (12, 0, 0)
+
+            # A complete, fragmented PONG must refresh the heartbeat deadline.
+            typ, seq, status = recv(peer)
+            assert (typ, status) == (8, 0)
+            pong = struct.pack('!IBiIIB', 14, 8, 0, seq, 0, 1)
+            peer.sendall(pong[:7])
+            time.sleep(.1)
+            started = time.monotonic()
+            peer.sendall(pong[7:])
+            server.wait('Heartbeat OK', timeout=2)
+
+            # The next PONG is valid but will not be complete by the deadline.
+            # Chunks keep arriving well inside the individual socket timeout.
+            typ, seq, status = recv(peer)
+            assert (typ, status) == (8, 0)
+            pong = struct.pack('!IBiIIB', 14, 8, 0, seq, 0, 1)
+            done = threading.Event()
+
+            def send_slowly():
+                for byte in pong:
+                    try:
+                        peer.sendall(bytes([byte]))
+                    except OSError:
+                        return
+                    if done.wait(.9):
+                        return
+
+            writer = threading.Thread(target=send_slowly)
+            writer.start()
+            try:
+                assert recv(client) == (11, 0, 7)
+                elapsed = time.monotonic() - started
+                assert 14.5 <= elapsed <= 15.65, elapsed
+                server.wait('Heartbeat timeout', timeout=1)
+                assert server.count('Heartbeat OK') == 1, server.lines
+            finally:
+                done.set()
+                writer.join()
+
+            # Keep the local registration alive while the peer reconnects.
+            with socket.create_connection(('127.0.0.1', 6001), timeout=7) as recovered:
+                frame(recovered, 7)
+                assert recv(recovered) == (7, 0, 1)
+                assert recv(client) == (12, 0, 0)
+                typ, seq, status = recv(recovered)
+                assert (typ, status) == (8, 0)
+                frame(recovered, 8, seq, 1)
+                server.wait('Heartbeat OK', count=2, timeout=2)
+        server.stop()
+        print(f'PASS: incomplete PONG expired after {elapsed:.2f}s; peer reconnected', flush=True)
+    finally:
+        server.cleanup()
+
+
 def main():
+    stop_during_hello()
+    fragmented_heartbeat_timeout()
     servers = []
     try:
         r1 = Server('listen'); servers.append(r1)

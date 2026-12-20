@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="673.8pt" height="198.6pt" viewBox="0 0 673.8 198.6" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-20T21:20:15.450274</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.8, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 198.6 
+L 673.8 198.6 
+L 673.8 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 36.873 90.09 
+L 188.535 90.09 
+L 188.535 34.83 
+L 36.873 34.83 
+z
+" clip-path="url(#p6775b7a303)" style="fill: #f2f2f2; stroke: #444444; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 221.505 101.142 
+L 452.295 101.142 
+L 452.295 23.778 
+L 221.505 23.778 
+z
+" clip-path="url(#p6775b7a303)" style="fill: #f2f2f2; stroke: #444444; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 488.562 90.09 
+L 636.927 90.09 
+L 636.927 34.83 
+L 488.562 34.83 
+z
+" clip-path="url(#p6775b7a303)" style="fill: #f2f2f2; stroke: #444444; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_1">
+    <text style="font-size: 10px; font-family: 'Liberation Sans'" transform="translate(71.864937 59.676719)">ključ: smer, servis,</text>
+    <text style="font-size: 10px; font-family: 'Liberation Sans'" transform="translate(91.858687 70.447969)">requestId</text>
+   </g>
+   <g id="patch_5">
+    <path d="M 190.535255 62.46 
+Q 205.020189 62.46 218.275285 62.46 
+" style="fill: none; stroke: #444444; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 214.275285 60.46 
+L 218.275285 62.46 
+L 214.275285 64.46 
+z
+" style="fill: #444444; stroke: #444444; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 10px; font-family: 'Liberation Sans'" transform="translate(307.717187 54.291094)">Pending čvor</text>
+    <text style="font-size: 10px; font-family: 'Liberation Sans'" transform="translate(283.263281 65.062344)">originalni / prosleđeni ID</text>
+    <text style="font-size: 10px; font-family: 'Liberation Sans'" transform="translate(287.442187 75.833594)">sesija, rok, registracija</text>
+   </g>
+   <g id="patch_6">
+    <path d="M 454.291633 62.46 
+Q 470.424894 62.46 485.328317 62.46 
+" style="fill: none; stroke: #444444; stroke-width: 1.1; stroke-linecap: round"/>
+    <path d="M 481.328317 60.46 
+L 485.328317 62.46 
+L 481.328317 64.46 
+z
+" style="fill: #444444; stroke: #444444; stroke-width: 1.1; stroke-linecap: round"/>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 10px; font-family: 'Liberation Sans'" transform="translate(533.289813 59.676719)">ACK / greška</text>
+    <text style="font-size: 10px; font-family: 'Liberation Sans'" transform="translate(536.627313 70.447969)">ili istek roka</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 10px; font-family: 'Liberation Sans'; text-anchor: middle" x="336.9" y="154.56" transform="rotate(-0 336.9 154.56)">Take / Extract: izdvajanje čvora pod registryLock; završetak izvan brave.</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p6775b7a303">
+   <rect x="7.2" y="7.2" width="659.4" height="184.2"/>
+  </clipPath>
+ </defs>
+</svg>

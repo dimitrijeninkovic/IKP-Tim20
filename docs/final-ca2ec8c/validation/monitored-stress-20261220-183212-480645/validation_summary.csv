@@ -1,0 +1,8 @@
+test,result,duration_s,detail
+startup_and_registration,PASS,5.141,"registered service 5 on both peers; ports 63181, 63182"
+benchmark_sync_64,PASS,7.344,10000/10000 confirmed and verified; 0.251477 MiB/s; 10000/10000 confirmed and verified; 0.264683 MiB/s; 10000/10000 confirmed and verified; 0.240825 MiB/s
+benchmark_async_64,PASS,9.984,10000/10000 confirmed and verified; 0.193757 MiB/s; 10000/10000 confirmed and verified; 0.186719 MiB/s; 10000/10000 confirmed and verified; 0.176683 MiB/s
+benchmark_sync_65536,PASS,13.672,10000/10000 confirmed and verified; 130.159 MiB/s; 10000/10000 confirmed and verified; 148.804 MiB/s; 10000/10000 confirmed and verified; 135.337 MiB/s
+benchmark_async_65536,PASS,19.718,10000/10000 confirmed and verified; 110.376 MiB/s; 10000/10000 confirmed and verified; 79.5607 MiB/s; 10000/10000 confirmed and verified; 102.09 MiB/s
+dynamic_queue_stress,PASS,16.078,"1000/1000 confirmed and verified; 0.0038078 MiB/s; capacity 16->1024->16; grow=6, shrink=6"
+graceful_shutdown,PASS,0.329,both clients and both active replicators exited normally

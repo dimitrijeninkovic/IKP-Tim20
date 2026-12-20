@@ -13,6 +13,7 @@ struct Pending
     ClientContext* client;
     uint64_t session;
     uint64_t deadline;
+    uint64_t registration = 0;
     Pending* next = nullptr;
 };
 
@@ -30,6 +31,8 @@ struct PendingTable
     Pending** Find(Direction direction, int32_t service, uint32_t request,
                    bool byForwardedId = false);
     bool Insert(const Pending& item);
+    // Matching nodes are detached and owned by the caller. Zero disables a selector.
     Pending* Extract(ClientContext* client, uint64_t session, uint64_t now);
+    // Returns nullptr for a missing key, otherwise a single detached node.
     static Pending* Take(Pending** slot);
 };

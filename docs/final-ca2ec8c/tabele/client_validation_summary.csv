@@ -1,0 +1,11 @@
+test,result,duration_s,detail
+startup_and_registration,PASS,5.25,"registered service 5 on both peers; ports 50715, 50716"
+client_api_boundaries,PASS,0.032,"invalid arguments, registration, request IDs and zero SYNC/ASYNC payloads verified"
+benchmark_sync_64,PASS,2.359,10000/10000 confirmed and verified; 0.261688 MiB/s
+benchmark_async_64,PASS,3.219,10000/10000 confirmed and verified; 0.192883 MiB/s
+benchmark_sync_65536,PASS,4.375,10000/10000 confirmed and verified; 143.28 MiB/s
+benchmark_async_65536,PASS,6.219,10000/10000 confirmed and verified; 101.137 MiB/s
+dynamic_queue_stress,PASS,16.047,"1000/1000 confirmed and verified; 0.00381779 MiB/s; capacity 16->1024->16; grow=6, shrink=6"
+disconnect_during_async,PASS,0.156,"expected BATCH FAILED: 3 confirmed, 997 failed, no outstanding; offline SYNC/ASYNC status 7"
+reconnect_and_reverse_delivery,PASS,5.219,A->B SYNC: 100/100 confirmed and verified; 0.235653 MiB/s; B->A ASYNC: 100/100 confirmed and verified; 0.229671 MiB/s
+graceful_shutdown,PASS,0.531,both clients and both active replicators exited normally
