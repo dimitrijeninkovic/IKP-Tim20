@@ -26,14 +26,18 @@ Debug x64 je izgrađen bez upozorenja i grešaka. Prošli su HashMapTests, TcpPr
 
 Nova samostalna grupa `PendingTableTests` proverava ključeve po smeru i servisu, kolizije u hash korpi, duple izvorne i prosleđene ID-jeve, isteke, selektivno čišćenje, ponovnu upotrebu ID-ja i obradu 10.000 zahteva. `peer_test.py` dodatno prekida server dok peer šalje HELLO u delovima. `forwarding_test.py` koristi isti soket i isti ID pre i posle odjave uz zahteve u oba smera.
 
+Na lokalno objedinjenoj verziji feature/final-integration sa ovim izmenama Debug x64 build je prošao sa 0 upozorenja i 0 grešaka. run_client_validation.py --configuration Debug --count 10000 prošao je svih 10 scenarija. Četiri batch testa su potvrdila po 10.000 poruka za SYNC/ASYNC i payload-e od 64 B/65.536 B. Testovi su obuhvatili granice API-ja, proširenje reda sa 16 na 1.024 i povratak na 16, prekid sa 997 otkazanih poruka i nulom preostalih zahteva, ponovnu vezu i uredno gašenje. Sva četiri zasebna C++ testa i četiri Python integraciona testa prošla su na istoj verziji.
+
 ### Registracije i gašenje
 
 U [merenju životnog ciklusa](validation/cycles.csv) svaki replikator je posle zagrevanja obradio 5 serija po 50 povezivanja, registracija, odjava i zatvaranja. Posle svakog kruga ostala je samo jedna uspostavljena TCP veza između replikatora. R1 je zadržao dva listener-a i R2 jedan.
 
 | Proces | Handle-ovi pre / posle | Niti pre / posle | Privatni bajtovi pre / posle 250 ciklusa |
 |---|---:|---:|---:|
-| R1 | 69 / 69 | 6 / 6 | 1.015.808 / 1.040.384 |
-| R2 | 71 / 71 | 7 / 7 | 1.048.576 / 1.069.056 |
+| R1 | 69 / 69 | 6 / 6 | 1.011.712 / 1.052.672 |
+| R2 | 71 / 71 | 7 / 7 | 1.040.384 / 1.077.248 |
+
+U ovom ponovljenom merenju broj handle-ova i niti ostao je isti kroz zagrevanje, 250 ciklusa i dvosmerni saobraćaj. Posle 250 ciklusa privatni bajtovi su porasli za 40.960 B na R1 i 36.864 B na R2. UMDH poređenja posle pražnjenja reda pokazuju nula bajtova rasta živih heap alokacija.
 
 Četiri para servisa sa ID-jevima 5, 8, 17 i 21 istovremeno su razmenila po 50 poruka u svakom smeru, ukupno 400. Test proverava ID, sadržaj, smer i broj potvrde. Nakon gašenja procesa primaoca tokom čekanja na ACK, pošiljalac je dobio status 9. Ponovna registracija i zahtev sa istim izvornim brojem su prošli. Pri urednom gašenju R2 sa po 20 zahteva u svakom smeru, preživeli pošiljalac je primio 20 grešaka i PEER_DOWN. Klijentski soketi su prijavili kraj toka. Oba procesa su izašla sa kodom 0.
 
@@ -45,14 +49,14 @@ Posle 400 poruka za zagrevanje izvršena su tri kruga. Po krugu svaki klijent š
 
 ### UMDH - rezultati za sva četiri procesa
 
-UMDH 10.0.19041.685 (x64) je prikupio 16 snimaka uz uključen UST. Za svaki od četiri procesa snimljeno je stanje nakon zagrevanja (400 poruka ukupno), zatim nakon svakog od tri kruga. PID svakog procesa ostao je isti. U [12 serija](validation/umdh/batches.csv) primljeno je i potvrđeno svih 6.000 SYNC i 6.000 ASYNC poruka. Smerovi su testirani naizmenično. Pre snimanja provereni su sadržaj, redosled, završetak zahteva i prazan red kapaciteta 16. Uzorci su uzeti nakon jedne sekunde mirovanja.
+UMDH 10.0.19041.685 (x64) je prikupio 16 snimaka uz uključen UST na objedinjenoj verziji posle ispravki. Za svaki od četiri procesa snimljeno je stanje nakon zagrevanja (400 poruka ukupno), zatim nakon svakog od tri kruga. PID svakog procesa ostao je isti. U [12 serija](validation/umdh/batches.csv) primljeno je i potvrđeno svih 6.000 SYNC i 6.000 ASYNC poruka. Smerovi su testirani naizmenično. Pre snimanja provereni su sadržaj, redosled, završetak zahteva i prazan red kapaciteta 16. Uzorci su uzeti nakon jedne sekunde mirovanja.
 
 | Proces | PID | Blokovi u svakom snimku | Traženi bajtovi u svakom snimku | Razlika u odnosu na zagrevanje, krugovi 1 / 2 / 3 (B) | Handle-ovi / niti |
 |---|---:|---:|---:|---:|---:|
-| R1 | 12100 | 248 | 142.367 | 0 / 0 / 0 | 79 / 7 |
-| R2 | 3116 | 257 | 134.306 | 0 / 0 / 0 | 75 / 8 |
-| Klijent A | 6732 | 253 | 150.181 | 0 / 0 / 0 | 75 / 6 |
-| Klijent B | 1136 | 253 | 135.044 | 0 / 0 / 0 | 69 / 6 |
+| R1 | 28008 | 261 | 144.183 | 0 / 0 / 0 | 79 / 7 |
+| R2 | 17928 | 256 | 134.321 | 0 / 0 / 0 | 75 / 8 |
+| Klijent A | 18328 | 265 | 151.082 | 0 / 0 / 0 | 75 / 6 |
+| Klijent B | 24128 | 244 | 134.190 | 0 / 0 / 0 | 69 / 6 |
 
 Svih [12 UMDH poređenja](validation/umdh/diffs.csv) dalo je razliku 0 B i za traženu memoriju i za režiju alokatora. [Svi evidentirani blokovi](validation/umdh/heaps.csv) imali su trag steka. Za svaki PID podudarali su se i brojevi blokova po tragu, veličini i režiji. [Broj handle-ova, niti i TCP veza](validation/umdh/resources.csv) ostao je stabilan. Sva četiri procesa uredno su se ugasila. Po završetku je UST isključen za oba programa.
 
@@ -72,6 +76,7 @@ python -B tests/registration_test.py
 python -B tests/peer_test.py
 python -B tests/peer_state_test.py
 python -B tests/forwarding_test.py
+python -B tests/run_client_validation.py --configuration Debug --count 10000
 python -B tests/lifecycle_test.py validation-raw/cycles
 python -B tests/heap_validation.py validation-raw/regular
 ```
