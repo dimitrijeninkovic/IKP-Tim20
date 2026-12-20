@@ -16,6 +16,7 @@ struct PeerConnection
 {
     ReplikatorServer* server = nullptr;
     uint64_t generation = 0;
+    SOCKET handshakeSocket = INVALID_SOCKET; // PeerStop can interrupt HELLO before publication.
     SOCKET peerSocket = INVALID_SOCKET;
     SOCKET listenSocket = INVALID_SOCKET;
 
