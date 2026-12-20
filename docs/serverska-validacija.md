@@ -10,19 +10,21 @@ Proces A → R1 → R2 → proces B → R2 → R1 → proces A.
 2. `REGISTER` povezuje pozitivan `serviceId` sa soketom. Hash mapa počinje sa 16 korpi, kolizije rešava ulančavanjem i udvostručuje kapacitet iznad 75% popunjenosti. Na istom replikatoru važi jedna registracija po vezi i po ID-ju. Pri odjavi ili prekidu proverava se vlasništvo pre uklanjanja.
 3. Handler proverava da li pošiljalac poseduje prijavljeni ID. Za `DATA_SYNC` i `DATA_ASYNC` kreira izlazni zahtev i šalje podatke drugom replikatoru. Nastavlja prijem bez čekanja udaljenog ACK-a. Razlika između režima je na klijentu.
 4. Drugi replikator pronalazi isti ID u svom registru, upisuje zahtev za lokalnu isporuku i šalje `DELIVER`. Ako usluga ne postoji, vraća status 8. Primalac po završetku callback-a vraća ACK sa ID-jem iz `DELIVER`.
-5. `PendingTable` razlikuje smer, servis i broj zahteva. Pamti i prosleđeni broj, klijenta, sesiju i rok. Pri ponovnom korišćenju broja replikator može dodeliti novi broj za sledeći korak. Na povratku se obnavlja prvobitni broj. Samo nit koja ukloni zapis može poslati završni rezultat. Zakasneli odgovori bez zapisa se ignorišu.
+5. `PendingTable` razlikuje smer, servis i broj zahteva. Pamti i prosleđeni broj, klijenta, sesiju, registraciju i rok. Za dati smer i servis prihvata samo jedinstven izvorni i prosleđeni broj. Pri ponovnom korišćenju broja replikator može dodeliti novi broj za sledeći korak. Na povratku se obnavlja prvobitni broj. Samo nit koja ukloni zapis može poslati završni rezultat. Zakasneli odgovori bez zapisa se ignorišu.
 
 ## Veza i sinhronizacija
 
-R1 sluša na portu 6001. R2 inicira vezu i ponavlja pokušaj nakon 5 s. Nit `TPeerRecv` razmenjuje HELLO, zatim prati odgovore na heartbeat svakih 5 s. Bez validnog odgovora 15 s prekida sesiju. Zakasneli odgovor važi jednom za aktivan ping. Generacija sesije sprečava slanje odgovora starog zahteva preko nove veze.
+R1 sluša na portu 6001. R2 inicira vezu i ponavlja pokušaj nakon 5 s. Nit `TPeerRecv` razmenjuje HELLO, zatim prati odgovore na heartbeat svakih 5 s. Bez validnog odgovora 15 s prekida sesiju. Zakasneli odgovor važi jednom za aktivan ping. Generacija sesije sprečava slanje odgovora starog zahteva preko nove veze. Soket u toku HELLO rukovanja se posebno evidentira da gašenje može odmah prekinuti parcijalno primljenu poruku, pre objave aktivne sesije. Obe postavke soket timeout-a proveravaju se pre rukovanja.
 
 Posle ACK-a za registraciju sledi trenutno stanje veze. Pri promeni stanja registrovani klijenti dobijaju `PEER_DOWN` (11, status 7) ili `PEER_UP` (12, status 0). Oba nose lokalni ID, requestId 0 i prazan sadržaj. Replikator ne ponavlja stare zahteve pri reconnect-u.
 
-`registryLock` štiti mapu, listu registracija, sesiju i pending tabelu. Nit izdvaja zapise i zadržava referencu na klijenta pre otključavanja. Slanje se obavlja izvan te brave, pod zasebnom bravom za ceo okvir po soketu. `clientsLock` štiti listu prihvaćenih veza. Glavna nit proverava rokove približno svakih 50 ms. Rok zahteva je 5 s (status 6). Gubitak peer veze završava lokalne zahteve statusom 7, a nestanak primaoca vraća status 9. Pri gašenju se prekida prihvat, bude blokirane niti, čeka završetak i oslobađaju soketi, handle-ovi i mapa.
+`registryLock` štiti mapu, listu registracija, sesiju i pending tabelu. Nit izdvaja zapise i zadržava referencu na klijenta pre otključavanja. Slanje se obavlja izvan te brave, pod zasebnom bravom za ceo okvir po soketu. Svaka registracija ima generaciju. Neposredno pre slanja `DELIVER` ili završnog rezultata server proverava da pripada istoj generaciji, pa odgovor iz stare registracije ne može da ode preko ponovo registrovanog soketa. Nit `TAccept` je jedini vlasnik liste prihvaćenih veza. Pri gašenju se prvo prekidaju svi klijentski soketi, zatim se čekaju niti i zatvaraju handle-ovi. Glavna nit proverava rokove približno svakih 50 ms. Rok zahteva je 5 s (status 6). Gubitak peer veze završava lokalne zahteve statusom 7, a nestanak primaoca vraća status 9.
 
 ## Provere i rezultati
 
 Debug x64 je izgrađen bez upozorenja i grešaka. Prošli su HashMapTests, TcpProtocolTests, DataStructureTests i sve četiri postojeće Python provere (registration, peer, peer_state, forwarding). Pokriveni su odbijanje duplikata, nepostojeći servis, zakasneli odgovori, timeout, nestanak peer veze, heartbeat i reconnect.
+
+Nova samostalna grupa `PendingTableTests` proverava ključeve po smeru i servisu, kolizije u hash korpi, duple izvorne i prosleđene ID-jeve, isteke, selektivno čišćenje, ponovnu upotrebu ID-ja i obradu 10.000 zahteva. `peer_test.py` dodatno prekida server dok peer šalje HELLO u delovima. `forwarding_test.py` koristi isti soket i isti ID pre i posle odjave uz zahteve u oba smera.
 
 ### Registracije i gašenje
 
@@ -63,6 +65,7 @@ Pokrenuti iz korena repozitorijuma u Developer PowerShell-u za Visual Studio sa 
 ```powershell
 msbuild IKP-Tim20.slnx /p:Configuration=Debug /p:Platform=x64
 .\x64\Debug\HashMapTests.exe
+.\x64\Debug\PendingTableTests.exe
 .\x64\Debug\TcpProtocolTests.exe
 .\x64\Debug\DataStructureTests.exe
 python -B tests/registration_test.py
