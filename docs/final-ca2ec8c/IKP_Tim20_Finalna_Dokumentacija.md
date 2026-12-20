@@ -30,13 +30,13 @@ U sinhronom režimu aplikacija čeka potvrdu izvršenog prijemnog callback-a ili
 | Poglavlje | Strana |
 | --- | --- |
 | 1. Uvod | 2 |
-| 2. Dizajn | 3–9 |
-| 3. Strukture podataka | 10–12 |
-| 4. Rezultati testiranja | 13–21 |
-| 5. Zaključak | 22 |
-| 6. Potencijalna unapređenja | 22 |
+| 2. Dizajn | 3–10 |
+| 3. Strukture podataka | 11–13 |
+| 4. Rezultati testiranja | 14–22 |
+| 5. Zaključak | 23 |
+| 6. Potencijalna unapređenja | 23 |
 
-Dokument opisuje stanje integrisane implementacije na commit-u ca2ec8c5b05ccb5a85dedbfcbd157f424c291a3c. Merenja klijentske validacije i stress testa povezana su sa tom verzijom prema toku rada; sam identifikator commita nije zapisan u njihovim CSV izlazima. Serverski UMDH i ciklični testovi dostavljeni su kao rezultati na ca2ec8c.
+Dokument opisuje stanje integrisane implementacije na commit-u ca2ec8c5b05ccb5a85dedbfcbd157f424c291a3c. Priloženi CSV izlazi klijentske validacije i stress testa ne sadrže identifikator commita. Rezultati su evidentirani u završnoj integracionoj proveri. Serverska UMDH i ciklična merenja identifikovana su kao rezultati na verziji ca2ec8c.
 
 # 2. Dizajn
 
@@ -150,7 +150,23 @@ Promena peer sesije oslobađa zahteve prethodne sesije i obaveštava lokalne kli
 
 U završnoj verziji Proces.exe koristi ClientLib za stvarno SYNC/ASYNC slanje i prijem, a ne samo registraciju. Regresionim testovima provereni su i apsolutni SYNC rok pri usporenom TCP prijemu, heartbeat pri nepotpunom PONG-u i prekid HELLO-a tokom gašenja. Ove dorade su deo referentnog koda, a ne dodatni zahtevi za buduću implementaciju.
 
-# 2.7. Izgradnja i demonstracija
+# 2.7. Usaglašavanje dizajna i implementacije
+
+Završna implementacija zadržava osnovnu arhitekturu i funkcionalne zahteve konačnog dizajna. Tokom razvoja prilagođeni su pojedini detalji protokola, API-ja, sinhronizacije i testiranja. Tabela navodi razlike u odnosu na dokument Konačni dizajn i osnova za implementaciju (odeljci 4–7, 11 i 12).
+
+| Oblast | Konačni dizajn | Realizacija |
+| --- | --- | --- |
+| Tipovi poruka | REGISTER=1, UNREGISTER=2, DATA_SYNC=3, DATA_ASYNC=4, DELIVER=5, ACK=6, ERROR=7, HELLO=8, PING=9, PONG=10, PEER_DOWN=11. | REGISTER=1, DATA_SYNC=2, DATA_ASYNC=3, DELIVER=4, ACK=5, ERROR_RESPONSE=6, HELLO=7, HEARTBEAT=8, UNREGISTER=9, PEER_DOWN=11, PEER_UP=12; 10 je rezervisano. |
+| Peer kontrola | Odvojeni PING i PONG; obaveštenje PEER_DOWN. | Jedan HEARTBEAT tip sa statusom 0 za PING i 1 za PONG; PEER_UP javlja oporavak veze bez ponovne registracije. |
+| Peer niti | TPeerConn za uspostavljanje veze i TPeerRecv za prijem. | TPeerRecv objedinjuje prijem, heartbeat i reconnect. |
+| Zaključavanje | Odvojene kritične sekcije registra i pending tabele. | Jedan registryLock štiti registar, PendingTable i pripadajuće stanje; klijentske brave koriste i SRWLOCK. |
+| Registracija | RegisterService otvara vezu po potrebi. | Eksplicitan ClientLibConnect pre RegisterService; veze i registracija imaju odvojene životne cikluse. |
+| Praćenje zahteva | Opcioni prošireni API SendDataEx. | SendDataTracked daje requestId za praćenje, uz SetAsyncResultCallback za konačni ishod ASYNC zahteva. |
+| Benchmark | Predlog veličina 64, 1.024 i 65.536 B i više obima serija. | Dokumentovani završni stress benchmark: 64 i 65.536 B, oba režima, 3 × 10.000 po scenariju. Dinamički red i UMDH testirani su zasebno. |
+
+Tabela predstavlja razlike u odnosu na polazni dokument. Brojevi tipova i organizacija niti u dijagramima i tabelama završne dokumentacije usklađeni su sa implementacijom.
+
+# 2.8. Izgradnja i demonstracija
 
 Otvoriti IKP-Tim20.slnx u Visual Studio-u (testirano sa Visual Studio 2026, MSVC v145 i Windows SDK). Iz Developer PowerShell-a u korenu repozitorijuma izgraditi Release x64 konfiguraciju:
 
@@ -234,6 +250,8 @@ HashMap predstavlja registar lokalnih servisa: serviceId → SOCKET. Koristi niz
 
 Prosečno vreme pristupa, uz dobru raspodelu, iznosi O(1), a najgore O(n) kada mnogo ključeva završi u jednoj korpi. Rehash je O(n). Mapa upravlja memorijom svojih čvorova, ali ne zatvara sokete; njihov životni ciklus vodi Replikator.
 
+U replikatoru Lookup najpre koristi HashMapFind, zatim traži ClientContext u ulančanoj listi registrovanih klijenata na osnovu soketa. Zbog tog drugog koraka, ukupna pretraga pri rutiranju može biti O(n), iako sama hash mapa prosečno daje O(1). Direktno čuvanje konteksta umesto soketa moglo bi ukloniti linearni korak uz očuvanje zaštite životnog ciklusa klijenta.
+
 HashMap nije samostalno thread-safe: registryLock u replikatoru usklađuje registraciju/odjavu, pretragu i promene PendingTable. Zahtev za isti ID na istom replikatoru se odbija, dok se isti servis na drugom replikatoru koristi za međusobnu replikaciju.
 
 ## Provera ispravnosti
@@ -278,7 +296,7 @@ Izvršeni su Debug i Release x64 build-ovi i C++ testovi struktura i TCP protoko
 
 Namerni prekid veze tokom ASYNC serije: 3 zahteva potvrđena, 997 očekivano neuspešnih, bez nerešenih zahteva. Nakon oporavka proverena je isporuka po 100 poruka u oba smera. To je očekivana obrada greške, a ne gubitak pri redovnom radu.
 
-Heartbeat regresija: nepotpuni PONG istekao je posle 15,00 s u korisnikovoj proveri; kolega je na integrisanoj verziji prijavio PEER_DOWN posle 14,99 s i PEER_UP nakon ponovnog povezivanja. Vrednosti oko 5 s i 15 s uključuju rezoluciju merenja i raspoređivanje niti. Rezultati timeout i peer testa su evidentirani na osnovu prikazanih konzolnih izlaza, a ne iz samog ZIP-a sa serverskim UMDH podacima.
+U regresionim proverama nepotpuni PONG istekao je posle 15,00 s. Dodatna serverska provera integrisane verzije zabeležila je PEER_DOWN posle 14,99 s i PEER_UP nakon reconnect-a. Vrednosti oko 5 s i 15 s uključuju rezoluciju merenja i raspoređivanje niti. Izvor ovih vremena su evidentirani konzolni izlazi regresionih testova.
 
 # 4.2. Stress test 1 — propusnost i kašnjenje
 
@@ -296,6 +314,8 @@ Release x64, lokalna TCP komunikacija; 4 scenarija (64 B i 65.536 B, SYNC/ASYNC)
 ![Slika 9. Razlika vremena povratka poziva i konačne potvrde.](grafikoni/02_kasnjenje.png)
 
 ASYNC poziv je približno 191× kraći za 64 B i 11,7× za 65.536 B, ali potvrda stiže kasnije zbog čekanja u redu. U ovom eksperimentu SYNC je imao višu krajnju propusnost. Povratak poziva ne treba poistovetiti sa isporukom. Izvor: tabele/benchmark_sazetak.csv i benchmark_12_ponavljanja.csv.
+
+Jedan mogući uzrok niže ASYNC propusnosti je način čekanja u AsyncSender.cpp: pri 64 zahteva u letu TAsyncSend čeka do 10 ms na stop događaj, dok CompleteAsync evidentira završetak, ali ne budi direktno tu nit. Periodično proveravanje zato može odložiti slanje naredne poruke, naročito pri malom payload-u. Bez zasebnog eksperimenta ne može se izdvojiti tačan doprinos ovog čekanja.
 
 # 4.3. Stress test 2 — dinamički kružni red
 
@@ -407,9 +427,9 @@ Završne funkcionalne i stress provere potvrđuju ponašanje u testiranim uslovi
 
 • Trajni red i opcioni kontrolisani retry uz idempotentne identifikatore, kako bi se izbegle duple isporuke posle prekida. To bi promenilo sadašnju semantiku eksplicitnog prijavljivanja greške.
 
-• Produženi soak testovi, veći broj klijenata, preciznije merenje lanaca kašnjenja i dodatna automatizacija provera resursa.
+• Produženi soak testovi i veći broj klijenata; buđenje ASYNC radne niti događajem pri završetku zahteva i direktno mapiranje servisa na ClientContext uz očuvanje referenci i sinhronizacije.
 
 ## Izvori i prateći materijal
 
-Specifikacija IKP · Projektni zadaci 2026/27, projekat 20; izvorni kod IKP-Tim20 (ca2ec8c); završni CSV/log rezultati klijentske, monitored-stress, UMDH i ciklične serverske validacije. Grafici i tabelarni sažeci izvedeni su iz priloženih merenja. Uputstvo za pokretanje i ponavljanje nalazi se u README.md, a detaljni podaci u docs/final-ca2ec8c/.
+Specifikacija IKP · Projektni zadaci 2026/27, projekat 20; Konačni dizajn i osnova za implementaciju (Tim20_KONACNI_DIZAJN_za_implementaciju.pdf); izvorni kod IKP-Tim20 (ca2ec8c); završni CSV/log rezultati klijentske, monitored-stress, UMDH i ciklične serverske validacije. Grafici i tabelarni sažeci izvedeni su iz priloženih merenja. Uputstvo za pokretanje i ponavljanje nalazi se u README.md, a detaljni podaci u docs/final-ca2ec8c/.
 
