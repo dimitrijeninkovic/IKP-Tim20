@@ -16,4 +16,7 @@ SOCKET TcpListen(std::uint16_t port);
 SOCKET TcpConnect(const char* ip, std::uint16_t port);
 
 bool TcpSendAll(SOCKET s, const void* data, int size);
+// Za neblokirajuci soket: isti apsolutni rok za sve delove slanja.
+bool TcpSendAllUntil(SOCKET s, const void* data, int size,
+    std::uint64_t deadline);
 bool TcpRecvAll(SOCKET s, void* data, int size);

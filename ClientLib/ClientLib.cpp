@@ -21,6 +21,8 @@ static ReceiveCallback g_callback = nullptr;
 static SRWLOCK g_stateLock = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_peerStateChanged = CONDITION_VARIABLE_INIT;
 static SRWLOCK g_sendLock = SRWLOCK_INIT;
+static CONDITION_VARIABLE g_sendAvailable = CONDITION_VARIABLE_INIT;
+static bool g_sending = false;
 static SRWLOCK g_lifecycleLock = SRWLOCK_INIT;
 
 // Pomocna klasa za automatsko oslobadjanje brave.
@@ -50,6 +52,49 @@ public:
 
     LockGuard(const LockGuard&) = delete;
     LockGuard& operator=(const LockGuard&) = delete;
+};
+
+// Ceka pravo na slanje samo do roka zahteva. Brava stiti oznaku
+// vlasnistva, ne drzi se tokom TCP operacija.
+class SendGuard
+{
+private:
+    bool acquired = false;
+
+public:
+    explicit SendGuard(ULONGLONG deadline)
+    {
+        LockGuard guard(&g_sendLock);
+        while (g_sending)
+        {
+            ULONGLONG now = GetTickCount64();
+            if (now >= deadline ||
+                !SleepConditionVariableSRW(&g_sendAvailable,
+                    &g_sendLock, static_cast<DWORD>(deadline - now), 0))
+                return;
+        }
+
+        if (GetTickCount64() < deadline)
+        {
+            g_sending = true;
+            acquired = true;
+        }
+    }
+
+    ~SendGuard()
+    {
+        if (acquired)
+        {
+            LockGuard guard(&g_sendLock);
+            g_sending = false;
+            WakeAllConditionVariable(&g_sendAvailable);
+        }
+    }
+
+    bool Acquired() const { return acquired; }
+
+    SendGuard(const SendGuard&) = delete;
+    SendGuard& operator=(const SendGuard&) = delete;
 };
 
 // Rucno implementirana lista zahteva koji cekaju odgovor.
@@ -95,45 +140,59 @@ static void FailConnection()
     shutdown(g_socket, SD_BOTH);
 }
 
-// Spasava TCP poruke od preplitanja pri slanju.
-static bool SendFrameChecked(
+// Spasava TCP poruke od preplitanja; isti rok obuhvata i cekanje
+// na pravo slanja i slanje zaglavlja/podataka.
+static int SendFrameChecked(
     const ProtocolMessage& message,
     bool requirePeer,
-    std::uint64_t generation)
+    std::uint64_t generation,
+    ULONGLONG deadline)
 {
-    LockGuard sendGuard(&g_sendLock);
+    SendGuard sendGuard(deadline);
+    if (!sendGuard.Acquired())
+        return CLIENT_TIMEOUT;
 
     {
         LockGuard guard(&g_stateLock);
 
         if (!g_connected)
-            return false;
+            return CLIENT_CONNECTION_LOST;
 
         if (requirePeer &&
             (!g_peerConnected || g_peerGeneration != generation))
-            return false;
+            return CLIENT_CONNECTION_LOST;
     }
 
-    if (!ProtocolSend(g_socket, message))
+    if (GetTickCount64() >= deadline)
+        return CLIENT_TIMEOUT;
+
+    if (!ProtocolSendUntil(g_socket, message, deadline))
     {
+        int result = GetTickCount64() >= deadline
+            ? CLIENT_TIMEOUT : CLIENT_CONNECTION_LOST;
+
+        // Deo TCP frejma je mozda vec poslat. Ne sme se nastaviti
+        // sledecim frejmom na potencijalno ostecenom toku.
         FailConnection();
-        return false;
+        return result;
     }
 
-    return true;
+    return CLIENT_OK;
 }
 
 static bool SendFrame(const ProtocolMessage& message)
 {
-    return SendFrameChecked(message, false, 0);
+    return SendFrameChecked(message, false, 0,
+        GetTickCount64() + REQUEST_TIMEOUT) == CLIENT_OK;
 }
 
 // Slanje samo ako zahtev pripada trenutnoj peer generaciji.
-static bool SendAsyncFrame(
+static int SendAsyncFrame(
     const ProtocolMessage& message,
-    std::uint64_t generation)
+    std::uint64_t generation,
+    std::uint64_t deadline)
 {
-    return SendFrameChecked(message, true, generation);
+    return SendFrameChecked(message, true, generation, deadline);
 }
 
 // Pronadji zahtev kome pripada ACK ili ERROR.
@@ -374,10 +433,10 @@ static int SendAndWait(
 
     DWORD waitResult = WAIT_TIMEOUT;
 
-    bool sent = SendFrameChecked(
-        message, pending.isData, generation);
+    int sendStatus = SendFrameChecked(
+        message, pending.isData, generation, pending.deadline);
 
-    if (sent)
+    if (sendStatus == CLIENT_OK)
     {
         ULONGLONG now = GetTickCount64();
 
@@ -394,11 +453,13 @@ static int SendAndWait(
     {
         LockGuard guard(&g_stateLock);
 
-        if (pending.completed)
+        if (sendStatus == CLIENT_TIMEOUT)
+            result = CLIENT_TIMEOUT;
+        else if (pending.completed)
             result = pending.status;
         else if (waitResult == WAIT_FAILED)
             result = CLIENT_INTERNAL_ERROR;
-        else if (!sent || !g_connected)
+        else if (sendStatus != CLIENT_OK || !g_connected)
             result = CLIENT_CONNECTION_LOST;
         else
             result = CLIENT_TIMEOUT;
@@ -438,12 +499,10 @@ bool ClientLibConnect(const char* ip, std::uint16_t port)
         return false;
     }
 
-    DWORD timeout = REQUEST_TIMEOUT;
-
-    // Prijem ostaje blokirajuci i tokom mirovanja veze.
-    if (setsockopt(g_socket, SOL_SOCKET, SO_SNDTIMEO,
-        reinterpret_cast<const char*>(&timeout),
-        sizeof(timeout)) != 0)
+    // Samo klijentski soket: slanje ne sme blokirati duze od roka.
+    // TcpRecvAll koristi select da i dalje ceka dolazne podatke.
+    u_long nonBlocking = 1;
+    if (ioctlsocket(g_socket, FIONBIO, &nonBlocking) == SOCKET_ERROR)
     {
         closesocket(g_socket);
         g_socket = INVALID_SOCKET;

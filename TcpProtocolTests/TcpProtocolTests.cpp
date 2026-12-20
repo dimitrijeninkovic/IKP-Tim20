@@ -381,6 +381,46 @@ bool TestInvalidSend()
         recv(pair.receiver, &extra, 1, 0) == 0;
 }
 
+// Mali baferi i primalac koji ne cita izazivaju TCP backpressure.
+bool TestSendDeadline()
+{
+    LoopbackPair pair;
+    if (!pair.Open())
+        return false;
+
+    int bufferSize = 1024;
+    u_long nonBlocking = 1;
+    if (setsockopt(pair.sender, SOL_SOCKET, SO_SNDBUF,
+            reinterpret_cast<const char*>(&bufferSize), sizeof(bufferSize)) ||
+        setsockopt(pair.receiver, SOL_SOCKET, SO_RCVBUF,
+            reinterpret_cast<const char*>(&bufferSize), sizeof(bufferSize)) ||
+        ioctlsocket(pair.sender, FIONBIO, &nonBlocking) == SOCKET_ERROR)
+        return false;
+
+    unsigned char data[MAX_PROTOCOL_DATA_SIZE]{};
+    ProtocolMessage message{};
+    message.type = MessageType::DATA_SYNC;
+    message.serviceId = 5;
+    message.requestId = 1;
+    message.dataSize = static_cast<std::uint32_t>(sizeof(data));
+    message.data = data;
+
+    ULONGLONG start = GetTickCount64();
+    ULONGLONG deadline = start + 1000;
+    // U svim pozivima je isti rok. Ne citamo ni jedan bajt sa primaoca.
+    for (int i = 0; i < 256; ++i)
+    {
+        if (!ProtocolSendUntil(pair.sender, message, deadline))
+        {
+            ULONGLONG elapsed = GetTickCount64() - start;
+            std::cout << "Send deadline elapsed: " << elapsed << " ms\n";
+            return elapsed >= 950 && elapsed <= 1500;
+        }
+    }
+
+    return false; // Nije izazvan backpressure: test nije dokaz.
+}
+
 void RecordCase(const char* name, bool passed, int& failures)
 {
     std::cout << (passed ? "[PASS] " : "[FAIL] ") << name << "\n";
@@ -391,6 +431,7 @@ void RecordCase(const char* name, bool passed, int& failures)
 bool RunEdgeTests()
 {
     int failures = 0;
+    RecordCase("TCP send absolute deadline under backpressure", TestSendDeadline(), failures);
     RecordCase("Exact wire encoding", TestWireEncoding(), failures);
     RecordCase("Chunked writes, consecutive frames and peer states",
         TestWireStream(), failures);

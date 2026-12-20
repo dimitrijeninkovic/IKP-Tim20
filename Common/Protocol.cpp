@@ -29,7 +29,16 @@ static bool ValidFrame(std::uint8_t type, std::int32_t serviceId,
            (type == static_cast<std::uint8_t>(MessageType::PEER_UP) && status == 0);
 }
 
-bool ProtocolSend(SOCKET s, const ProtocolMessage& message)
+static bool SendPart(SOCKET s, const void* data, int size,
+    std::uint64_t deadline)
+{
+    return deadline == 0
+        ? TcpSendAll(s, data, size)
+        : TcpSendAllUntil(s, data, size, deadline);
+}
+
+static bool SendImpl(SOCKET s, const ProtocolMessage& message,
+    std::uint64_t deadline)
 {
     std::uint8_t type = static_cast<std::uint8_t>(message.type);
 
@@ -53,17 +62,28 @@ bool ProtocolSend(SOCKET s, const ProtocolMessage& message)
     Write32(header + 13, message.dataSize);
     header[17] = message.status;
 
-    if (!TcpSendAll(s, header, sizeof(header)))
+    if (!SendPart(s, header, sizeof(header), deadline))
         return false;
 
     if (message.dataSize > 0)
     {
-        if (!TcpSendAll(s, message.data,
-            static_cast<int>(message.dataSize)))
+        if (!SendPart(s, message.data,
+            static_cast<int>(message.dataSize), deadline))
             return false;
     }
 
     return true;
+}
+
+bool ProtocolSend(SOCKET s, const ProtocolMessage& message)
+{
+    return SendImpl(s, message, 0);
+}
+
+bool ProtocolSendUntil(SOCKET s, const ProtocolMessage& message,
+    std::uint64_t deadline)
+{
+    return deadline != 0 && SendImpl(s, message, deadline);
 }
 
 bool ProtocolRecv(SOCKET s, ProtocolMessage* message)

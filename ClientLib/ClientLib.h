@@ -66,7 +66,8 @@ void SetReceiveCallback(ReceiveCallback callback);
 // serviceId mora odgovarati lokalno registrovanom servisu.
 // dataSize: 0..65536 bajtova; nullptr je dozvoljen samo za velicinu 0.
 // SYNC: data mora ostati vazeci do povratka; CLIENT_OK oznacava
-//   potvrdu nakon obrade na udaljenoj strani.
+//   potvrdu nakon obrade na udaljenoj strani. Rok od 5 s obuhvata
+//   cekanje prava slanja, TCP slanje i cekanje potvrde na aktivnoj vezi.
 // ASYNC: kopira podatke pre povratka; CLIENT_OK_QUEUED znaci prihvatanje
 //   u red. Konacni rezultat stize kroz AsyncResultCallback.
 // Ostale povratne vrednosti su ClientStatus kodovi greske.

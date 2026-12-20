@@ -476,12 +476,13 @@ static DWORD WINAPI TAsyncSend(LPVOID)
         request.dataSize = queued.dataSize;
         request.data = queued.data;
 
-        if (!g_send(request, generation))
+        int sendStatus = g_send(request, generation, pending->deadline);
+        if (sendStatus != CLIENT_OK)
         {
             CompleteAsync(
                 queued.serviceId,
                 queued.requestId,
-                CLIENT_CONNECTION_LOST);
+                sendStatus);
         }
     }
 

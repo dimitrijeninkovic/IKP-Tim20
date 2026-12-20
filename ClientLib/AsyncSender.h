@@ -3,8 +3,8 @@
 #include "ClientLib.h"
 #include "../Common/Protocol.h"
 
-using AsyncSendFunction = bool (*)(
-    const ProtocolMessage&, std::uint64_t);
+using AsyncSendFunction = int (*)(
+    const ProtocolMessage&, std::uint64_t, std::uint64_t);
 
 bool AsyncStart(AsyncSendFunction sendFunction);
 

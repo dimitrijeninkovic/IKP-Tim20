@@ -32,5 +32,8 @@ struct ProtocolMessage
 };
 
 bool ProtocolSend(SOCKET s, const ProtocolMessage& message);
+// Klijent: zahtevani su neblokirajuci soket i apsolutni rok.
+bool ProtocolSendUntil(SOCKET s, const ProtocolMessage& message,
+    std::uint64_t deadline);
 bool ProtocolRecv(SOCKET s, ProtocolMessage* message);
 void ProtocolFree(ProtocolMessage* message);
